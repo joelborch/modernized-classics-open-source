@@ -1,28 +1,22 @@
 import { z } from 'zod';
-import { completeStructured, loadPrompt, usageFromError } from '../model.js';
+import { generateMetadata } from './structured.js';
 import { SETTINGS } from '../config.js';
 import { chunkChapters, type Chapter } from '../chunk.js';
 import type { SpineItem } from '../epub.js';
-import { Workspace, markDone, addStageUsage, type BookState } from '../state.js';
+import { Workspace, markDone, type BookState } from '../state.js';
 
 const SelectionSchema = z.object({
-  include: z.array(
-    z.object({
-      id: z.string().describe('Manifest id exactly as shown in the catalogue'),
-      title: z.string().describe('Chapter title, or empty string when not confidently known'),
-    }),
-  ),
+  include: z.array(z.object({
+    id: z.string().describe('Manifest id exactly as shown in the catalogue'),
+    title: z.string().describe('Chapter title, or empty string when not confidently known'),
+  })),
   reasoning: z.string(),
 });
 export type Selection = z.infer<typeof SelectionSchema>;
 
 const BACKMATTER = /^(index|references|further reading|bibliography|appendix|notes?|glossary)\b/i;
 
-/**
- * Ask the model which spine items are the author's work, then cut the chosen
- * chapters into rewrite chunks. A human can edit selection.json and re-run
- * with --from select to override the model.
- */
+// Reuse a manually edited selection.json unless the caller requests a fresh selection.
 export async function select(ws: Workspace, state: BookState, opts: { reuseSelection: boolean }): Promise<void> {
   const items = await ws.readJson<SpineItem[]>('items.json');
   let selection = opts.reuseSelection ? await ws.readJson<Selection>('selection.json').catch(() => null) : null;
@@ -30,23 +24,7 @@ export async function select(ws: Workspace, state: BookState, opts: { reuseSelec
   if (!selection) {
     const catalogue = (await ws.readText('catalogue.txt'))!;
     console.log(`[select] asking ${SETTINGS.effort.select}-effort model to choose chapters...`);
-    try {
-      const { data, usage } = await completeStructured({
-        system: await loadPrompt('selection'),
-        user: catalogue,
-        effort: SETTINGS.effort.select,
-        schema: SelectionSchema,
-      });
-      selection = data;
-      addStageUsage(state, 'select', usage);
-    } catch (error) {
-      const usage = usageFromError(error);
-      if (usage) addStageUsage(state, 'select', usage);
-      await ws.save(state);
-      throw error;
-    }
-    // Record a billable response before accepting its resumable artifact.
-    await ws.save(state);
+    selection = await generateMetadata(ws, state, 'select', catalogue, SelectionSchema);
     await ws.writeJson('selection.json', selection);
     console.log(`[select] ${selection.include.length} item(s) chosen. ${selection.reasoning}`);
   } else {
@@ -55,22 +33,19 @@ export async function select(ws: Workspace, state: BookState, opts: { reuseSelec
 
   const byId = new Map(items.map((i) => [i.id, i]));
   const chapters: Chapter[] = [];
-  for (const sel of selection.include) {
-    const item = byId.get(sel.id);
+  for (const { id, title } of selection.include) {
+    const item = byId.get(id);
     if (!item) {
-      console.warn(`[select] id "${sel.id}" not in manifest; skipping`);
+      console.warn(`[select] id "${id}" not in manifest; skipping`);
       continue;
     }
-    const title = sel.title?.trim() || item.title || '';
-    if (BACKMATTER.test(title)) {
-      console.warn(`[select] skipping "${title}" (looks like back matter)`);
-      continue;
+    const name = title?.trim() || item.title || '';
+    if (BACKMATTER.test(name)) console.warn(`[select] skipping "${name}" (looks like back matter)`);
+    else if (item.text.length < 50) console.warn(`[select] skipping ${id}: only ${item.text.length} chars`);
+    else {
+      const index = chapters.length + 1;
+      chapters.push({ index, id, title: name || `Section ${index}`, text: item.text });
     }
-    if (item.text.length < 50) {
-      console.warn(`[select] skipping ${sel.id}: only ${item.text.length} chars`);
-      continue;
-    }
-    chapters.push({ index: chapters.length + 1, id: item.id, title: title || `Section ${chapters.length + 1}`, text: item.text });
   }
   if (!chapters.length) throw new Error('Selection produced no usable chapters. Inspect selection.json.');
 

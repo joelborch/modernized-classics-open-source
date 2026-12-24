@@ -1,35 +1,26 @@
 // @vitest-environment node
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import path from 'node:path';
 import { validateSlug, getWorkRoot, PIPELINE_DIR } from '../src/config';
 import { Workspace, slugify } from '../src/state';
 
 describe('validateSlug', () => {
   it('accepts valid canonical slugs', () => {
-    expect(validateSlug('walden')).toBe('walden');
-    expect(validateSlug('the-great-gatsby')).toBe('the-great-gatsby');
-    expect(validateSlug('1984')).toBe('1984');
-    expect(validateSlug('book-123-abc')).toBe('book-123-abc');
+    for (const slug of ['walden', 'the-great-gatsby', '1984', 'book-123-abc']) {
+      expect(validateSlug(slug)).toBe(slug);
+    }
   });
 
   it('rejects path traversal attempts', () => {
-    expect(() => validateSlug('..')).toThrow(/path traversal/);
-    expect(() => validateSlug('../walden')).toThrow(/path traversal/);
-    expect(() => validateSlug('walden/..')).toThrow(/path traversal/);
-    expect(() => validateSlug('sub/slug')).toThrow(/path traversal/);
-    expect(() => validateSlug('sub\\slug')).toThrow(/path traversal/);
-    expect(() => validateSlug('..\\walden')).toThrow(/path traversal/);
+    for (const slug of ['..', '../walden', 'walden/..', 'sub/slug', 'sub\\slug', '..\\walden']) {
+      expect(() => validateSlug(slug)).toThrow(/path traversal/);
+    }
   });
 
   it('rejects non-canonical slug formats', () => {
     expect(() => validateSlug('')).toThrow(/non-empty/);
-    expect(() => validateSlug('Walden')).toThrow(/must match pattern/);
-    expect(() => validateSlug('-leading-hyphen')).toThrow(/must match pattern/);
-    expect(() => validateSlug('trailing-hyphen-')).toThrow(/must match pattern/);
-    expect(() => validateSlug('double--hyphen')).toThrow(/must match pattern/);
-    expect(() => validateSlug('with space')).toThrow(/must match pattern/);
-    expect(() => validateSlug('special@char')).toThrow(/must match pattern/);
-    expect(() => validateSlug('walden.epub')).toThrow(/must match pattern/);
+    const invalid = ['Walden', '-leading-hyphen', 'trailing-hyphen-', 'double--hyphen', 'with space', 'special@char', 'walden.epub'];
+    for (const slug of invalid) expect(() => validateSlug(slug)).toThrow(/must match pattern/);
   });
 
   it('slugify normalizes and validates titles', () => {
@@ -40,40 +31,28 @@ describe('validateSlug', () => {
 });
 
 describe('getWorkRoot', () => {
-  const originalEnv = process.env.MODERNIZE_WORK_ROOT;
+  const defaultRoot = path.join(PIPELINE_DIR, 'work');
+  const env = '/custom/env/work';
+  const arg = '/explicit/arg/work';
+  afterEach(() => { vi.unstubAllEnvs(); });
 
-  afterEach(() => {
-    if (originalEnv !== undefined) {
-      process.env.MODERNIZE_WORK_ROOT = originalEnv;
-    } else {
-      delete process.env.MODERNIZE_WORK_ROOT;
-    }
-  });
-
-  it('defaults to pipeline/work in repository', () => {
-    delete process.env.MODERNIZE_WORK_ROOT;
-    expect(getWorkRoot()).toBe(path.join(PIPELINE_DIR, 'work'));
-  });
-
-  it('respects MODERNIZE_WORK_ROOT environment variable', () => {
-    process.env.MODERNIZE_WORK_ROOT = '/custom/env/work';
-    expect(getWorkRoot()).toBe(path.resolve('/custom/env/work'));
-  });
-
-  it('prioritizes explicit custom work root argument', () => {
-    process.env.MODERNIZE_WORK_ROOT = '/custom/env/work';
-    expect(getWorkRoot('/explicit/arg/work')).toBe(path.resolve('/explicit/arg/work'));
+  it.each([
+    ['defaults to pipeline/work in repository', undefined, undefined, defaultRoot],
+    ['respects MODERNIZE_WORK_ROOT environment variable', env, undefined, path.resolve(env)],
+    ['prioritizes explicit custom work root argument', env, arg, path.resolve(arg)],
+  ] as const)('%s', (_, value, root, expected) => {
+    vi.stubEnv('MODERNIZE_WORK_ROOT', value);
+    expect(getWorkRoot(root)).toBe(expected);
   });
 
   it('Workspace uses provided work root or default', () => {
-    delete process.env.MODERNIZE_WORK_ROOT;
-    const wsDefault = new Workspace('test-slug');
-    expect(wsDefault.workRoot).toBe(path.join(PIPELINE_DIR, 'work'));
-    expect(wsDefault.dir).toBe(path.join(PIPELINE_DIR, 'work', 'test-slug'));
-
-    const wsCustom = new Workspace('test-slug', '/custom/work/path');
-    expect(wsCustom.workRoot).toBe(path.resolve('/custom/work/path'));
-    expect(wsCustom.dir).toBe(path.join(path.resolve('/custom/work/path'), 'test-slug'));
+    vi.stubEnv('MODERNIZE_WORK_ROOT', undefined);
+    for (const root of [undefined, '/custom/work/path']) {
+      const ws = new Workspace('test-slug', root);
+      const expected = root ? path.resolve(root) : defaultRoot;
+      expect(ws.workRoot).toBe(expected);
+      expect(ws.dir).toBe(path.join(expected, 'test-slug'));
+    }
   });
 
   it('Workspace rejects invalid slugs on instantiation', () => {

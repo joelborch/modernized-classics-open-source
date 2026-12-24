@@ -1,23 +1,24 @@
-import { promises as fs } from 'fs';
+import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import type { Definition, Image, Root, RootContent } from 'mdast';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import type { Definition, Image, ImageReference, Root, RootContent } from 'mdast';
+import path from 'node:path';
 import matter from 'gray-matter';
 import { remark } from 'remark';
 import html from 'remark-html';
 import gfm from 'remark-gfm';
 import { createEpub, detectCover, detectInlineImage, type EpubImage } from './epub-package.js';
 
-const generatorSourcePath = fileURLToPath(import.meta.url);
-const epubPackageSourcePath = fileURLToPath(new URL('./epub-package.ts', import.meta.url));
+const downloads = path.resolve('public/downloads');
+const texts = path.resolve('build-txt');
+const stat = (file: string) => fs.stat(file).catch(() => null);
 
-async function fileExists(filePath: string): Promise<boolean> {
-  try {
-    await fs.stat(filePath);
-    return true;
-  } catch {
-    return false;
+export async function* bookFiles() {
+  const root = path.resolve('src/content/books');
+  for (const slug of await fs.readdir(root)) {
+    const bookDir = path.join(root, slug), indexPath = path.join(bookDir, 'index.md');
+    if (!(await stat(bookDir))?.isDirectory() || !await stat(indexPath)) continue;
+    yield { slug, bookDir, indexPath,
+      epubPath: path.join(downloads, `${slug}.epub`), txtPath: path.join(texts, `${slug}.txt`) };
   }
 }
 
@@ -27,193 +28,94 @@ function visitNodes(node: Root | RootContent, visit: (node: RootContent) => void
 }
 
 async function inlineImages(content: string, bookDir: string) {
-  const tree = remark().use(gfm).parse(content);
+  const markdown = remark().use(gfm);
   const definitions = new Map<string, Definition>();
-  visitNodes(tree, node => {
+  const figures: (Image | ImageReference)[] = [];
+  visitNodes(markdown.parse(content), node => {
     if (node.type === 'definition' && !definitions.has(node.identifier)) definitions.set(node.identifier, node);
-  });
-  const urls = new Set<string>();
-  visitNodes(tree, node => {
-    if (node.type === 'image') urls.add(node.url);
-    if (node.type === 'imageReference') {
-      const definition = definitions.get(node.identifier);
-      if (!definition) throw new Error(`Unresolved image reference: ${node.identifier}`);
-      urls.add(definition.url);
-    }
+    if (node.type === 'image' || node.type === 'imageReference') figures.push(node);
     // Raw HTML is stripped by remark-html; fail rather than silently lose an authored figure.
     if (node.type === 'html' && /<(?:img|svg)\b/i.test(node.value)) {
       throw new Error('Use Markdown image syntax for inline book figures');
     }
   });
+  function source(node: Image | ImageReference) {
+    if (node.type === 'image') return node;
+    const definition = definitions.get(node.identifier);
+    if (!definition) throw new Error(`Unresolved image reference: ${node.identifier}`);
+    return definition;
+  }
   const root = await fs.realpath(bookDir);
   const images: EpubImage[] = [];
   const references = new Map<string, string>();
-  for (const url of urls) {
+  for (const url of new Set(figures.map(node => source(node).url))) {
     const decoded = decodeURIComponent(url);
-    const parts = decoded.split('/');
-    if (!decoded || /[\\?#\x00-\x1f]/.test(decoded) || decoded.startsWith('/') ||
-      /^[a-z][a-z0-9+.-]*:/i.test(decoded) || parts.some(part => !part || part === '..')) {
+    if (/[\\?#\x00-\x1f]/.test(decoded) || /^[a-z][a-z0-9+.-]*:/i.test(decoded) ||
+        decoded.split('/').some(part => !part || part === '..')) {
       throw new Error(`Inline image must be a local path inside its book: ${url}`);
     }
     const file = await fs.realpath(path.resolve(bookDir, decoded));
     if (!file.startsWith(root + path.sep)) throw new Error(`Inline image escapes its book: ${url}`);
-    const data = await fs.readFile(file);
-    const mediaType = await detectInlineImage(data);
-    const extension = mediaType === 'image/png' ? 'png' : mediaType === 'image/jpeg' ? 'jpg' : 'svg';
+    const data = await fs.readFile(file), mediaType = await detectInlineImage(data);
+    const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/svg+xml': 'svg' }[mediaType];
     const href = `images/figure-${String(images.length + 1).padStart(3, '0')}.${extension}`;
     images.push({ href, data, mediaType });
     references.set(url, `../${href}`);
   }
-  return { images, references, definitions, definitionMarkdown: remark().use(gfm).stringify({ type: 'root', children: [...definitions.values()] }) };
+  const definitionMarkdown = markdown.stringify({ type: 'root', children: [...definitions.values()] });
+  // Render each chapter with the same book-wide references and definitions.
+  const renderer = markdown().use(() => (tree: Root) => visitNodes(tree, node => {
+    if (node.type !== 'image' && node.type !== 'imageReference') return;
+    const image = source(node), url = references.get(image.url);
+    if (!url) throw new Error('Inline image was not resolved before EPUB generation');
+    Object.assign(node, { type: 'image', title: image.title, url });
+  })).use(html);
+  const render = async (md: string) => String(await renderer.process(`${md}\n\n${definitionMarkdown}`));
+  return { images, render };
 }
 
-// Resolve image references across the full book, then render individual chapters.
-async function markdownToHtml(md: string, assets: Awaited<ReturnType<typeof inlineImages>>): Promise<string> {
-  const result = await remark().use(gfm).use(() => (tree: Root) => {
-    visitNodes(tree, node => {
-      if (node.type !== 'image' && node.type !== 'imageReference') return;
-      const definition = node.type === 'imageReference' ? assets.definitions.get(node.identifier) : undefined;
-      const url = node.type === 'image' ? node.url : definition?.url;
-      const href = url && assets.references.get(url);
-      if (!href) throw new Error('Inline image was not resolved before EPUB generation');
-      const image: Image = { type: 'image', alt: node.alt, title: node.type === 'image' ? node.title : definition?.title, url: href };
-      Object.assign(node, image);
-    });
-  }).use(html).process(`${md}\n\n${assets.definitionMarkdown}`);
-  return String(result);
-}
-
-// Extract chapters from markdown content
-function extractChapters(content: string, bookTitle: string): Array<{title: string, data: string}> {
-  const chapters: Array<{title: string, data: string}> = [];
-  
-  // Split by chapter headers (## or ###)
-  const lines = content.split('\n');
-  let currentChapter = { title: 'Introduction', content: [] as string[] };
-  let foundFirstChapter = false;
-  
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-
-    // An opening source-level title can name the first essay. Use it once as
-    // the chapter heading and navigation label rather than inventing Introduction.
-    if (!foundFirstChapter && currentChapter.content.every(part => !part.trim()) && /^#\s+/.test(line)) {
-      currentChapter = { title: line.replace(/^#\s+/, '').trim(), content: [] };
-      foundFirstChapter = true;
-      continue;
-    }
-    
-    // Check for chapter headers
-    if (line.match(/^#{2,3}\s+/)) {
-      // Keep authored group headings even when the next heading follows immediately.
-      if (currentChapter.content.length > 0 || foundFirstChapter) {
-        const chapterContent = currentChapter.content.join('\n');
-        if (chapterContent.trim() || foundFirstChapter) {
-          chapters.push({
-            title: currentChapter.title,
-            data: chapterContent
-          });
-        }
-      }
-      
-      // Start new chapter
-      foundFirstChapter = true;
-      currentChapter = {
-        title: line.replace(/^#{2,3}\s+/, '').trim(),
-        content: []
-      };
-    } else {
-      currentChapter.content.push(line);
-    }
-  }
-  
-  // Don't forget the last chapter
-  if (currentChapter.content.length > 0 || foundFirstChapter) {
-    const chapterContent = currentChapter.content.join('\n');
-    if (chapterContent.trim() || foundFirstChapter) {
-      chapters.push({
-        title: currentChapter.title,
-        data: chapterContent
-      });
-    }
-  }
-  
-  // If no chapters were found, return the entire content as one chapter
-  if (chapters.length === 0) {
-    chapters.push({
-      title: bookTitle,
-      data: content
-    });
-  }
-  
+function extractChapters(content: string, bookTitle: string) {
+  const lines = content.split('\n'), first = lines.findIndex(line => line.trim());
+  // Only the opening essay may use a level-one heading.
+  const starts = lines.flatMap((line, i) =>
+    /^#{2,3}\s/.test(line) || (i === first && /^#\s/.test(line)) ? [i] : []);
+  if (!starts.length) return [{ title: first < 0 ? bookTitle : 'Introduction', data: content }];
+  // Every heading gets a chapter, including adjacent and trailing headings.
+  const chapters = starts.map((start, i) => ({
+    title: lines[start].replace(/^#{1,3}\s+/, '').trim(),
+    data: lines.slice(start + 1, starts[i + 1]).join('\n')
+  }));
+  if (first < starts[0]) chapters.unshift({ title: 'Introduction', data: lines.slice(0, starts[0]).join('\n') });
   return chapters;
 }
 
 async function generate() {
-  const booksRoot = path.join(process.cwd(), 'src/content/books');
-  const downloadDir = path.join(process.cwd(), 'public/downloads');
-  const txtDir = path.join(process.cwd(), 'build-txt');
-  await fs.mkdir(downloadDir, { recursive: true });
-  await fs.mkdir(txtDir, { recursive: true });
-  const generatorInputs = await Promise.all([
-    fs.readFile(generatorSourcePath), fs.readFile(epubPackageSourcePath)
-  ]);
-  const folders = await fs.readdir(booksRoot);
+  await Promise.all([downloads, texts].map(dir => fs.mkdir(dir, { recursive: true })));
+  const generatorInputs = await Promise.all([import.meta.filename, new URL('./epub-package.ts', import.meta.url)]
+    .map(file => fs.readFile(file)));
 
-  for (const folder of folders) {
-    const bookDir = path.join(booksRoot, folder);
-    const bookDirStat = await fs.stat(bookDir).catch(() => null);
-    if (!bookDirStat || !bookDirStat.isDirectory()) continue;
-
-    const indexPath = path.join(bookDir, 'index.md');
-    const indexStat = await fs.stat(indexPath).catch(() => null);
-    if (!indexStat) continue;
-
-    const raw = await fs.readFile(indexPath, 'utf8');
-    const { data, content } = matter(raw);
-
-    // Canonical slug is the book folder name
-    const slug = folder;
-    const epubName = `${slug}.epub`;
-    const epubPath = path.join(downloadDir, epubName);
-    const txtPath = path.join(txtDir, `${slug}.txt`);
-
+  for await (const { slug, bookDir, indexPath, epubPath, txtPath } of bookFiles()) {
+    const raw = await fs.readFile(indexPath, 'utf8'), { data, content } = matter(raw);
     const coverPath = path.join(bookDir, 'cover.png');
-    const hasCover = await fileExists(coverPath);
-    const cover = hasCover ? detectCover(await fs.readFile(coverPath)) : undefined;
-    const assets = await inlineImages(content, bookDir);
+    const cover = await stat(coverPath) ? detectCover(await fs.readFile(coverPath)) : undefined;
+    const { images, render } = await inlineImages(content, bookDir);
+
     // Content hashes detect asset replacement/deletion even when mtimes are preserved.
     const fingerprint = createHash('sha256').update(raw);
     for (const input of generatorInputs) fingerprint.update(input);
     if (cover) fingerprint.update(cover.data);
-    for (const image of assets.images) fingerprint.update(image.href).update(image.mediaType).update(image.data);
-    const inputHash = fingerprint.digest('hex');
-    const cachePath = path.join(downloadDir, `${slug}.inputs.sha256`);
+    for (const image of images) fingerprint.update(image.href).update(image.mediaType).update(image.data);
+    const inputHash = fingerprint.digest('hex'), cachePath = path.join(downloads, `${slug}.inputs.sha256`);
     const previousHash = await fs.readFile(cachePath, 'utf8').catch(() => null);
-    if (previousHash === inputHash && await fileExists(epubPath) && await fileExists(txtPath)) continue;
+    if (previousHash === inputHash && await stat(epubPath) && await stat(txtPath)) continue;
 
-    console.log(`Generating EPUB for: ${data.title || slug} (${epubName})`);
-    
-    // Extract chapters from the markdown content
-    const chapters = extractChapters(content, data.title || slug);
-    
-    // Convert each chapter's markdown to HTML
-    const epubChapters = await Promise.all(
-      chapters.map(async (chapter) => ({
-        title: chapter.title,
-        data: await markdownToHtml(chapter.data, assets)
-      }))
-    );
-    
+    console.log(`Generating EPUB for: ${data.title || slug} (${slug}.epub)`);
+    const chapters = await Promise.all(extractChapters(content, data.title || slug).map(
+      async ({ title, data }) => ({ title, html: await render(data) })
+    ));
     const epub = createEpub({
-      title: data.title || 'Untitled Book',
-      author: data.author || 'Unknown Author',
-      publisher: 'Modernized Books',
-      chapters: epubChapters.map(chapter => ({ title: chapter.title, html: chapter.data })),
-      tocTitle: 'Table of Contents',
-      cover,
-      images: assets.images,
-      description: data.description,
+      title: data.title || 'Untitled Book', author: data.author || 'Unknown Author',
+      publisher: 'Modernized Books', tocTitle: 'Table of Contents', description: data.description, chapters, cover, images,
       publicationYear: data.yearPublished ? String(data.yearPublished) : undefined,
       modifiedYear: data.yearModernized ? String(data.yearModernized) : undefined
     });
@@ -221,12 +123,9 @@ async function generate() {
     await fs.writeFile(epubPath, epub);
     await fs.writeFile(txtPath, content);
     await fs.writeFile(cachePath, inputHash);
-    
-    console.log(`Generated: ${epubName}`);
+    console.log(`Generated: ${slug}.epub`);
   }
 }
 
-generate().catch(err => {
-  console.error(err);
-  process.exit(1);
-});
+// Node 24.0–24.1 lack import.meta.main.
+if (import.meta.main ?? import.meta.filename === process.argv[1]) await generate();
