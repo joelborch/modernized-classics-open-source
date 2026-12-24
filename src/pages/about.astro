@@ -27,28 +27,19 @@ const faqs = [
   <article class="wrap colophon">
     <header class="colophon-head">
       <h1 class="t-display colophon-title">A note on the text</h1>
-      <p class="t-text colophon-lede">
-        Every edition on this site is a public-domain work rewritten, sentence by sentence, into
-        clear modern English. This page says how that is done, what it is good for, and where its
-        limits are.
-      </p>
+      <p class="t-text colophon-lede">Every edition on this site is a public-domain work rewritten, sentence by sentence, into clear modern
+        English. This page says how that is done, what it is good for, and where its limits are.</p>
     </header>
 
     <div class="note">
       <h2>Why</h2>
-      <p>
-        The site began with one reader trying, and failing, to get through <em>Meditations</em>,
-        <em>The Wealth of Nations</em>, and <em>The Art of War</em> in their standard English
-        translations. The ideas were not the obstacle; the sentences were. Rewriting a whole work into
-        the prose of a good contemporary essay, without cutting or summarizing anything, turned out to
-        be the difference between abandoning a book and finishing it.
-      </p>
-
+      <p>The site began with one reader trying, and failing, to get through <em>Meditations</em>, <em>The Wealth of Nations</em>, and
+        <em>The Art of War</em> in their standard English translations. The ideas were not the obstacle; the sentences were. Rewriting a whole work into the
+        prose of a good contemporary essay, without cutting or summarizing anything, turned out to be the difference between abandoning a book and
+        finishing it.</p>
       <h2>How an edition is made</h2>
-      <p>
-        An edition passes through six stages. The first and fifth are deterministic; the others call a
-        language model that the person running the pipeline supplies from their own account.
-      </p>
+      <p>An edition passes through six stages. The first and fifth are deterministic; the others call a language model that the person running
+        the pipeline supplies from their own account.</p>
       <ol>
         <li><strong>Extract.</strong> The public-domain EPUB is parsed into its parts and catalogued.</li>
         <li><strong>Select.</strong> The author's own chapters are chosen; publisher notes, front matter, and back matter are excluded. Each chapter is cut into passages at sentence boundaries.</li>
@@ -57,29 +48,16 @@ const faqs = [
         <li><strong>Assemble.</strong> The passages are stitched back into one text and the headings normalised.</li>
         <li><strong>Publish.</strong> The book's description and metadata are written, the page and EPUB are generated, and a cover is drawn.</li>
       </ol>
-      <p>
-        The prompts, the stage code, and the checks are all in the
-        <a href="https://github.com/joelborch/modernized-classics-open-source" rel="noopener">public repository</a>,
-        so anyone can read exactly what the model was asked to do and rerun it.
-      </p>
-
+      <p>The prompts, the stage code, and the checks are all in the <a href="https://github.com/joelborch/modernized-classics-open-source"
+        rel="noopener">public repository</a>, so anyone can read exactly what the model was asked to do and rerun it.</p>
       <h2>What an edition is not</h2>
-      <p>
-        It is not a translation by a scholar and it is not a summary. It is a machine's modern reading
-        of the whole work, checked by a machine against the original. That makes it excellent for
-        understanding an argument from end to end, and wrong for citation. When a sentence matters,
-        quote the original and say which translation you used.
-      </p>
-
+      <p>It is not a translation by a scholar and it is not a summary. It is a machine's modern reading of the whole work, checked by a machine
+        against the original. That makes it excellent for understanding an argument from end to end, and wrong for citation. When a sentence
+        matters, quote the original and say which translation you used.</p>
       <h2 id="contribute">Open source, and how to help</h2>
-      <p>
-        The site, the pipeline, and the {books.length} editions are published under an open licence
-        on GitHub. You can report a passage that reads wrongly, propose a work, or add an edition
-        yourself: run the pipeline locally with your own model account, check the result, and open a
-        pull request with the source notes the contributing guide asks for. Every change is reviewed
-        before it reaches the site.
-      </p>
-
+      <p>The site, the pipeline, and the {books.length} editions are published under an open licence on GitHub. You can report a passage that
+        reads wrongly, propose a work, or add an edition yourself: run the pipeline locally with your own model account, check the result, and
+        open a pull request with the source notes the contributing guide asks for. Every change is reviewed before it reaches the site.</p>
       <h2>Questions</h2>
       <div class="faq">
         {faqs.map(([question, answer]) => (
@@ -91,19 +69,13 @@ const faqs = [
           </details>
         ))}
       </div>
-
       <h2 id="contact">Write to us</h2>
       <p>Suggestions, corrections, and questions are welcome. A reply may take a few days.</p>
       <form id="contact-form" method="POST" class="contact"
         data-endpoint={form.submissionEndpoint} data-form-id={form.formId}>
-        <label>
-          <span class="t-label">Name</span>
-          <input type="text" id="name" name="name" required autocomplete="name" />
-        </label>
-        <label>
-          <span class="t-label">Email</span>
-          <input type="email" id="email" name="email" required autocomplete="email" />
-        </label>
+        {([['Name', 'name', 'text'], ['Email', 'email', 'email']] as const).map(([label, name, type]) => (
+          <label><span class="t-label">{label}</span><input {type} id={name} {name} required autocomplete={name} /></label>
+        ))}
         <label class="contact-wide">
           <span class="t-label">Message</span>
           <textarea id="message" name="message" rows="5" required></textarea>
@@ -125,9 +97,8 @@ const faqs = [
   import { submitForm, TURNSTILE_FIELD } from "../scripts/form-transport";
 
   const form = document.querySelector<HTMLFormElement>('#contact-form');
-  const feedback = document.getElementById('form-feedback');
   const submit = document.querySelector<HTMLButtonElement>('#submit-btn');
-  const widget = document.getElementById('contact-turnstile');
+  const feedback = document.getElementById('form-feedback'), widget = document.getElementById('contact-turnstile');
 
   if (form && feedback && submit) {
     const { endpoint = '', formId = '' } = form.dataset;
@@ -141,26 +112,16 @@ const faqs = [
 
       const values = new FormData(form);
       const field = (name: string) => String(values.get(name) ?? '');
-      const result = await submitForm({
-        endpoint,
-        payload: {
-          formId,
-          name: field('name'),
-          email: field('email'),
-          message: field('message'),
-          classics_contact_website: field('classics_contact_website'),
-          [TURNSTILE_FIELD]: field(TURNSTILE_FIELD),
-          fill_ms: Date.now() - openedAt,
-          sourceUrl: window.location.href,
-          submittedAt: new Date().toISOString(),
-        },
-      });
+      const payload = {
+        formId, name: field('name'), email: field('email'), message: field('message'),
+        classics_contact_website: field('classics_contact_website'),
+        [TURNSTILE_FIELD]: field(TURNSTILE_FIELD), fill_ms: Date.now() - openedAt,
+        sourceUrl: window.location.href, submittedAt: new Date().toISOString(),
+      };
+      const result = await submitForm({ endpoint, payload });
 
       const success = result.outcome === 'success';
-      if (success) {
-        form.reset();
-        openedAt = Date.now();
-      }
+      if (success) { form.reset(); openedAt = Date.now(); }
       feedback.textContent = success ? 'Sent. Thank you; we read everything.' : result.message;
       feedback.dataset.state = success ? 'ok' : 'error';
       feedback.hidden = false;
@@ -173,7 +134,6 @@ const faqs = [
     });
   }
 </script>
-
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer is:inline></script>
 
 <style>
@@ -184,36 +144,19 @@ const faqs = [
 
   .faq { border-top: var(--rule); }
   .faq-item { border-bottom: var(--rule); }
-  .faq-item summary {
-    list-style: none; cursor: pointer;
-    padding: 0.9rem 2rem 0.9rem 0;
-    font-size: 1.0625rem; font-weight: 500;
-    position: relative;
-  }
-  .faq-item summary::-webkit-details-marker { display: none; }
-  .faq-item .disclosure {
-    position: absolute; right: 0; top: 1.1rem; width: 1rem; height: 1rem;
-    color: var(--ink-6); transition: transform var(--transition);
-  }
-  .faq-item[open] .disclosure { transform: rotate(180deg); }
+  .faq-item summary { position: relative; padding: 0.9rem 2rem 0.9rem 0; font-size: 1.0625rem; font-weight: 500; }
+  .faq-item .disclosure { position: absolute; right: 0; top: 1.1rem; }
   .faq-item p { margin: 0 0 1.1rem; color: var(--ink-9); font-size: 1rem; }
 
-  .contact {
-    display: grid; grid-template-columns: 1fr; gap: 1.25rem;
-    margin-top: 1.5rem; font-family: var(--font-ui);
-  }
+  .contact { display: grid; grid-template-columns: 1fr; gap: 1.25rem; margin-top: 1.5rem; font-family: var(--font-ui); }
   @media (min-width: 640px) { .contact { grid-template-columns: 1fr 1fr; } .contact-wide { grid-column: 1 / -1; } }
   .contact label { display: grid; gap: 0.4rem; }
-  .contact-honeypot {
-    position: absolute; left: -9999px; width: 1px; height: 1px;
-    opacity: 0; pointer-events: none;
+  .contact-honeypot { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+  .contact :is(input, textarea) {
+    font: inherit; font-size: 1rem; color: var(--ink-10); padding: 0.5rem 0; resize: vertical;
+    background: transparent; border: 0; border-radius: 0; border-bottom: 1px solid var(--ink-5);
   }
-  .contact input, .contact textarea {
-    font: inherit; font-size: 1rem; color: var(--ink-10);
-    background: transparent; border: 0; border-bottom: 1px solid var(--ink-5);
-    padding: 0.5rem 0; border-radius: 0; resize: vertical;
-  }
-  .contact input:focus, .contact textarea:focus { outline: none; border-bottom-color: var(--series-rule); }
+  .contact :is(input, textarea):focus { outline: none; border-bottom-color: var(--series-rule); }
   .contact-feedback { margin: 0; }
   .contact-feedback[data-state='ok'] { color: var(--series-ink); }
   .contact-feedback[data-state='error'] { color: #a33327; }

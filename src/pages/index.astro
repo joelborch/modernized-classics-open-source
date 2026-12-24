@@ -15,34 +15,27 @@ const books = sortByTitle(await getCollection("books")).map(book => {
 });
 const totalWords = books.reduce((n, book) => n + book.words, 0);
 const bySlug = new Map(books.map(book => [book.slug, book]));
-const picks = startHere.flatMap(({ slug, line }) => {
-  const book = bySlug.get(slug);
-  return book ? [{ ...book, line }] : [];
-});
-const rows = shelves.map(({ title, note, slugs }) => ({
-  title, note, books: slugs.flatMap(slug => bySlug.get(slug) ?? []),
-})).filter(row => row.books.length);
-const shelved = new Set(rows.flatMap(row => row.books));
-const rest = books.filter(book => !shelved.has(book));
+const onShelf = (slug: string) => [bySlug.get(slug)].filter(book => book !== undefined);
+const picks = startHere.flatMap(({ slug, line }) => onShelf(slug).map(book => ({ ...book, line })));
+const rows = shelves.map(({ title, note, slugs }) => ({ title, note, books: slugs.flatMap(onShelf) }))
+  .filter(row => row.books.length);
+const shelved = new Set(shelves.flatMap(shelf => shelf.slugs));
+const rest = books.filter(book => !shelved.has(book.slug));
 if (rest.length) rows.push({ title: 'Further reading', note: 'Recent additions, not yet shelved.', books: rest });
 
 const description = "Public-domain classics of philosophy, politics, economics, and science, rewritten sentence by sentence into clear modern English. Free to read online or download as EPUB.";
-const canonicalURL = new URL('/', Astro.site).toString();
 ---
 
-<BaseLayout title="Modernized Classics" {description} {canonicalURL}>
+<BaseLayout title="Modernized Classics" {description}>
   <section class="wrap masthead">
     <h1 class="t-display masthead-title">The classics, in the English you already speak.</h1>
     <div class="masthead-side">
-      <p class="t-text masthead-lede">
-        Twenty-eight public-domain works of philosophy, politics, economics, and science, each rewritten
-        sentence by sentence into clear modern prose. Nothing is summarized or cut. Read them here, or take
-        the EPUB with you. Free, without an account.
-      </p>
+      <p class="t-text masthead-lede">Twenty-eight public-domain works of philosophy, politics, economics, and science,
+        each rewritten sentence by sentence into clear modern prose. Nothing is summarized or cut.
+        Read them here, or take the EPUB with you. Free, without an account.</p>
       <p class="t-meta facts">
-        <span>{books.length} editions</span>
-        <span>{Math.round(totalWords / 1000).toLocaleString('en')},000 words</span>
-        <span>Open source</span>
+        {[`${books.length} editions`, `${Math.round(totalWords / 1000).toLocaleString('en')},000 words`, 'Open source']
+          .map(fact => <span>{fact}</span>)}
       </p>
       <p class="masthead-actions actions">
         <a href="/library/" class="action action-primary">Browse the library</a>
@@ -50,7 +43,6 @@ const canonicalURL = new URL('/', Astro.site).toString();
       </p>
     </div>
   </section>
-
   <section class="wrap start-here" aria-labelledby="start-here-title">
     <div class="section-head">
       <h2 id="start-here-title" class="t-text section-title">Start here</h2>
@@ -64,31 +56,26 @@ const canonicalURL = new URL('/', Astro.site).toString();
           </a>
           <div>
             <h3 class="t-text pick-title"><a {href} class="link-quiet">{cover.title}</a></h3>
-            <p class="t-meta facts pick-meta">
-              <span>{cover.author}</span>
-              {year && <span>{year}</span>}
-              <span>{length}</span>
-            </p>
+            <p class="t-meta facts pick-meta"><span>{cover.author}</span> {year && <span>{year}</span>} <span>{length}</span></p>
             <p class="t-text pick-line">{line}</p>
           </div>
         </li>
       ))}
     </ol>
   </section>
-
   <section class="wrap shelf" aria-labelledby="shelf-title">
     <div class="section-head">
       <h2 id="shelf-title" class="t-text section-title">The shelf</h2>
       <p class="t-meta">Every edition, grouped by the question it answers. <a href="/library/">Search and filter the library</a> for the full list.</p>
     </div>
-    {rows.map((row) => (
+    {rows.map(({ title, note, books }) => (
       <div class="shelf-row">
         <div class="shelf-label">
-          <h3 class="t-text shelf-title">{row.title}</h3>
-          <p class="t-meta shelf-note">{row.note}</p>
+          <h3 class="t-text shelf-title">{title}</h3>
+          <p class="t-meta shelf-note">{note}</p>
         </div>
         <ul class="shelf-books">
-          {row.books.map(({ cover, href, style, year }) => (
+          {books.map(({ cover, href, style, year }) => (
             <li {style}>
               <a {href} class="cover-link shelf-book">
                 <Cover {...cover} width={150} sizes="(min-width: 1024px) 150px, (min-width: 640px) 22vw, 42vw" />
@@ -101,35 +88,27 @@ const canonicalURL = new URL('/', Astro.site).toString();
       </div>
     ))}
   </section>
-
   <section class="wrap method" aria-labelledby="method-title">
     <h2 id="method-title" class="t-text section-title">A note on the text</h2>
     <div class="method-cols t-text">
-      <p>
-        Each edition starts from a public-domain source. A pipeline cuts the work into passages, rewrites
+      <p>Each edition starts from a public-domain source. A pipeline cuts the work into passages, rewrites
         every passage into modern English with a language model, and then checks each rewrite against its
         source for dropped content, changed meaning, summarizing, and stray commentary. Passages that fail
-        are revised and checked again; those that still fail are never published.
-      </p>
-      <p>
-        The result is a complete modern reading of the whole work, not an abridgement. It is also machine
+        are revised and checked again; those that still fail are never published.</p>
+      <p>The result is a complete modern reading of the whole work, not an abridgement. It is also machine
         prose reviewed by a machine, so treat it as a way in, and quote the original when it matters.
         The pipeline, prompts, and site are <a href="https://github.com/joelborch/modernized-classics-open-source" rel="noopener">open source</a>;
-        the <a href="/about/">colophon</a> explains the method in full.
-      </p>
+        the <a href="/about/">colophon</a> explains the method in full.</p>
     </div>
   </section>
 </BaseLayout>
 
 <style>
   .masthead { display: grid; grid-template-columns: 1fr; gap: 2rem; padding: 3.5rem 0 3rem; border-bottom: var(--rule); }
-  @media (min-width: 900px) {
-    .masthead { grid-template-columns: 7fr 5fr; gap: 4rem; padding: 5rem 0 4rem; align-items: end; }
-  }
+  @media (min-width: 900px) { .masthead { grid-template-columns: 7fr 5fr; gap: 4rem; padding: 5rem 0 4rem; align-items: end; } }
   .masthead-title { font-size: clamp(2.5rem, 6vw + 0.5rem, 5.5rem); margin: 0; max-width: 14ch; }
   .masthead-lede { font-size: 1.125rem; line-height: 1.55; margin: 0 0 1.25rem; color: var(--ink-9); max-width: 46ch; }
   .masthead .facts { margin-bottom: 1.5rem; }
-  .masthead-link { font-family: var(--font-ui); font-size: 0.9375rem; color: var(--ink-9); }
 
   .section-head { display: flex; flex-direction: column; gap: 0.25rem; margin-bottom: 1.75rem; }
   .section-title { font-size: 1.5rem; font-weight: 500; margin: 0; letter-spacing: -0.01em; }
@@ -140,17 +119,15 @@ const canonicalURL = new URL('/', Astro.site).toString();
   @media (min-width: 768px) { .picks { grid-template-columns: repeat(3, 1fr); gap: 2.5rem; } }
   .pick { display: grid; grid-template-columns: 120px 1fr; gap: 1.25rem; align-items: start; }
   @media (min-width: 768px) { .pick { grid-template-columns: 1fr; gap: 1rem; } .pick-cover { width: 220px; max-width: 100%; } }
-  .pick-title { font-size: 1.25rem; font-weight: 500; margin: 0 0 0.25rem; }
+  .pick-title, .shelf-title { font-weight: 500; margin: 0 0 0.25rem; }
+  .pick-title { font-size: 1.25rem; }
   .pick-title a:hover { text-decoration-color: var(--series-ink); }
   .pick-meta { margin-bottom: 0.5rem; }
   .pick-line { font-size: 1rem; line-height: 1.5; color: var(--ink-9); margin: 0; max-width: 34ch; }
 
-  .shelf-row {
-    display: grid; grid-template-columns: 1fr; gap: 1rem;
-    padding: 1.75rem 0; border-top: var(--rule);
-  }
+  .shelf-row { display: grid; grid-template-columns: 1fr; gap: 1rem; padding: 1.75rem 0; border-top: var(--rule); }
   @media (min-width: 900px) { .shelf-row { grid-template-columns: 16rem minmax(0, 1fr); gap: 2.5rem; padding: 2.25rem 0; } }
-  .shelf-title { font-size: 1.125rem; font-weight: 500; margin: 0 0 0.25rem; }
+  .shelf-title { font-size: 1.125rem; }
   .shelf-note { margin: 0; max-width: 24ch; }
   .shelf-books { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.75rem 1.25rem; }
   @media (min-width: 640px) { .shelf-books { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
@@ -164,5 +141,4 @@ const canonicalURL = new URL('/', Astro.site).toString();
   .method-cols { display: grid; grid-template-columns: 1fr; gap: 0 3rem; font-size: 1.0625rem; line-height: 1.6; color: var(--ink-9); }
   @media (min-width: 900px) { .method-cols { grid-template-columns: 1fr 1fr; } }
   .method-cols p { margin: 0 0 1em; max-width: 52ch; }
-  .method-cols a { text-decoration-color: var(--series-ink); }
 </style>

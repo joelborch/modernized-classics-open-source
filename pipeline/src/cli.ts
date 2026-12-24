@@ -4,10 +4,8 @@ import path from 'node:path';
 import { modelAbort, zeroUsage, addUsage } from './model.js';
 import { currentRunConfig, bindRunConfig } from './provenance.js';
 import { readEpub } from './epub.js';
-import {
-  acquireSlugLock, releaseSlugLock, STAGES, Workspace, slugify,
-  assertStageReady, restartFromStage, type BookState, type Stage,
-} from './state.js';
+import { acquireSlugLock, releaseSlugLock, STAGES, Workspace, slugify,
+  assertStageReady, restartFromStage, type BookState, type Stage } from './state.js';
 import { extract } from './stages/extract.js';
 import { select } from './stages/select.js';
 import { rewrite } from './stages/rewrite.js';
@@ -16,38 +14,25 @@ import { assemble } from './stages/assemble.js';
 import { publish } from './stages/publish.js';
 
 function parseArgs(argv: string[]) {
+  const switches = ['unlock', '--help', '--status', '--no-epub', '--force', '--force-qa', '--reselect', '--adopt-run-config'] as const;
+  const flags = new Set<typeof switches[number]>();
   let epub: string | undefined, slug: string | undefined, workRoot: string | undefined;
-  let from: Stage | undefined, to: Stage | undefined;
-  let concurrency = 4;
-  const flags = {
-    unlock: false, help: false, status: false, noEpub: false,
-    force: false, forceQa: false, reselect: false, adoptRunConfig: false,
-  };
+  const options: { from?: Stage; to?: Stage; concurrency: number } = { concurrency: 4 };
   for (let i = 0; i < argv.length; i++) {
-    const t = argv[i];
-    if (t === 'unlock') flags.unlock = true;
+    const t = argv[i] === '-h' ? '--help' : argv[i];
+    const flag = switches.find(name => name === t);
+    if (flag) flags.add(flag);
     else if (t === '--slug') slug = argv[++i];
     else if (t === '--work-root') workRoot = argv[++i];
-    else if (t === '--from') from = stage(argv[++i]);
-    else if (t === '--to') to = stage(argv[++i]);
-    else if (t === '--concurrency') concurrency = Number(argv[++i]);
-    else if (t === '--force') flags.force = true;
-    else if (t === '--no-epub') flags.noEpub = true;
-    else if (t === '--force-qa') flags.forceQa = true;
-    else if (t === '--reselect') flags.reselect = true;
-    else if (t === '--status') flags.status = true;
-    else if (t === '--adopt-run-config') flags.adoptRunConfig = true;
-    else if (t === '-h' || t === '--help') flags.help = true;
+    else if (t === '--from' || t === '--to') {
+      const name = argv[++i], stage = STAGES.find(s => s === name);
+      if (!stage) throw new Error(`Stage must be one of ${STAGES.join(', ')}`);
+      options[t === '--from' ? 'from' : 'to'] = stage;
+    } else if (t === '--concurrency') options.concurrency = Number(argv[++i]);
     else if (t.startsWith('-')) throw new Error(`Unknown option ${t}`);
-    else if (!epub && !flags.unlock) epub = t;
+    else if (!epub && !flags.has('unlock')) epub = t;
   }
-  return { ...flags, epub, slug, workRoot, from, to, concurrency };
-}
-
-function stage(name: string | undefined): Stage {
-  const found = STAGES.find(s => s === name);
-  if (!found) throw new Error(`Stage must be one of ${STAGES.join(', ')}`);
-  return found;
+  return { flags, epub, slug, workRoot, ...options };
 }
 
 const HELP = `
@@ -89,68 +74,58 @@ Typical flow:
 `.trim();
 
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
-  if (args.help || (!args.unlock && !args.epub && !args.slug)) return console.log(HELP);
-  if (args.unlock) {
-    if (!args.slug) throw new Error('Missing --slug for unlock command.');
-    const ws = new Workspace(args.slug, args.workRoot);
+  const { flags, epub, slug: requestedSlug, workRoot, from, to, concurrency } = parseArgs(process.argv.slice(2));
+  if (flags.has('--help') || (!flags.has('unlock') && !epub && !requestedSlug)) return console.log(HELP);
+  if (flags.has('unlock')) {
+    if (!requestedSlug) throw new Error('Missing --slug for unlock command.');
+    const ws = new Workspace(requestedSlug, workRoot);
     const released = await releaseSlugLock(ws);
-    console.log(`[lock] ${released ? 'released lock' : 'no active lock found'} for slug "${ws.slug}" in ${ws.workRoot}`);
-    return;
+    return console.log(`[lock] ${released ? 'released lock' : 'no active lock found'} for slug "${ws.slug}" in ${ws.workRoot}`);
   }
 
-  const epubPath = args.epub && path.resolve(args.epub);
-  const book = epubPath ? await readEpub(epubPath) : undefined;
-  const slug = args.slug ?? (book && slugify(book.title));
+  const epubPath = epub && path.resolve(epub), book = epubPath ? await readEpub(epubPath) : undefined;
+  const slug = requestedSlug ?? (book && slugify(book.title));
   if (!slug) throw new Error('Need an EPUB path or --slug.');
-  const ws = new Workspace(slug, args.workRoot);
+  const ws = new Workspace(slug, workRoot);
   const load = () => ws.load().catch(() => {
-    const hint = args.status ? 'Run without --status and pass' : 'Pass';
+    const hint = flags.has('--status') ? 'Run without --status and pass' : 'Pass';
     throw new Error(`No workspace for "${slug}" under ${ws.workRoot}. ${hint} the EPUB path to start one.`);
   });
-  if (args.status) return printStatus(ws, await load());
+  if (flags.has('--status')) return printStatus(ws, await load());
 
   await acquireSlugLock(ws);
   try {
     const state = epubPath && book ? await ws.init(epubPath, book) : await load();
-    const fromIdx = args.from ? STAGES.indexOf(args.from) : 0;
-    const toIdx = args.to ? STAGES.indexOf(args.to) : STAGES.length - 1;
+    const fromIdx = STAGES.indexOf(from ?? 'extract'), toIdx = STAGES.indexOf(to ?? 'publish');
     if (fromIdx > toIdx) throw new Error('--from must not be later than --to');
-    if (!Number.isSafeInteger(args.concurrency) || args.concurrency < 1) throw new Error('--concurrency must be a positive integer');
+    if (!Number.isSafeInteger(concurrency) || concurrency < 1) throw new Error('--concurrency must be a positive integer');
+    const rerun = from ? STAGES.slice(fromIdx) : [];
     if (toIdx >= STAGES.indexOf('select')) {
-      const config = await currentRunConfig();
-      const restartSelection = !!args.from && fromIdx <= STAGES.indexOf('select');
-      if (restartSelection && state.runConfig?.fingerprint !== config.fingerprint) args.reselect = true;
-      bindRunConfig(state, config, { restartSelection, adoptLegacy: args.adoptRunConfig });
+      const config = await currentRunConfig(), restartSelection = rerun.includes('select');
+      if (restartSelection && state.runConfig?.fingerprint !== config.fingerprint) flags.add('--reselect');
+      bindRunConfig(state, config, { restartSelection, adoptLegacy: flags.has('--adopt-run-config') });
     }
-    if (args.from) {
-      restartFromStage(state, args.from);
-      const rerun = STAGES.slice(fromIdx);
-      if (rerun.includes('rewrite')) await fs.rm(ws.file('rewrites'), { recursive: true, force: true });
-      if (rerun.includes('qa')) {
-        await fs.rm(ws.file('qa'), { recursive: true, force: true });
-        await ws.ensureOutputDirs();
-      }
+    if (from) restartFromStage(state, from);
+    if (rerun.includes('qa')) {
+      const clear = (dir: 'rewrites' | 'qa') => fs.rm(ws.file(dir), { recursive: true, force: true });
+      if (rerun.includes('rewrite')) await clear('rewrites');
+      await clear('qa');
+      await ws.ensureOutputDirs();
     }
     await ws.save(state);
 
     console.log(`modernize "${state.title}" by ${state.author} → ${slug} (${state.runConfig?.details.provider ?? 'no model'} / ${state.runConfig?.details.model ?? 'extract only'})`);
     const started = Date.now();
-    const { concurrency } = args;
     const run = {
-      extract: () => extract(ws, state),
-      select: () => select(ws, state, { reuseSelection: !args.reselect }),
+      extract: () => extract(ws, state), assemble: () => assemble(ws, state),
+      select: () => select(ws, state, { reuseSelection: !flags.has('--reselect') }),
       rewrite: () => rewrite(ws, state, { concurrency }),
-      qa: () => qa(ws, state, { concurrency, force: args.forceQa }),
-      assemble: () => assemble(ws, state),
-      publish: () => publish(ws, state, { epub: !args.noEpub, force: args.force }),
+      qa: () => qa(ws, state, { concurrency, force: flags.has('--force-qa') }),
+      publish: () => publish(ws, state, { epub: !flags.has('--no-epub'), force: flags.has('--force') }),
     };
     for (const s of STAGES.slice(fromIdx, toIdx + 1)) {
       if (modelAbort.signal.aborted) throw new Error('Run cancelled');
-      if (state.completed.includes(s)) {
-        console.log(`— ${s}: done`);
-        continue;
-      }
+      if (state.completed.includes(s)) { console.log(`— ${s}: done`); continue; }
       assertStageReady(state, s);
       console.log(`▶ ${s}`);
       await run[s]();
@@ -158,9 +133,7 @@ async function main() {
     }
     console.log(`\nfinished in ${Math.round((Date.now() - started) / 1000)}s`);
     printStatus(ws, state);
-  } finally {
-    await releaseSlugLock(ws);
-  }
+  } finally { await releaseSlugLock(ws); }
 }
 
 function printStatus(ws: Workspace, state: BookState) {
@@ -168,8 +141,7 @@ function printStatus(ws: Workspace, state: BookState) {
   const rewritten = chunkList.filter(([, c]) => c.rewritten).length;
   const pass = chunkList.filter(([, c]) => c.qa === 'pass').length;
   const flagged = chunkList.filter(([, c]) => c.qa === 'flagged');
-  console.log(`\n${state.title} — ${state.author}`);
-  console.log(`workspace: ${ws.dir}`);
+  console.log(`\n${state.title} — ${state.author}\nworkspace: ${ws.dir}`);
   console.log(`stages: ${STAGES.map((s) => (state.completed.includes(s) ? `✔ ${s}` : `· ${s}`)).join('  ')}`);
   if (chunkList.length) console.log(`chunks: ${chunkList.length} total, ${rewritten} rewritten, ${pass} QA pass, ${flagged.length} flagged`);
   for (const [id, c] of flagged) console.log(`  ⚑ ${id}${c.lastError ? ` — ${c.lastError}` : ''} (see qa/${id}.json)`);
@@ -179,8 +151,7 @@ function printStatus(ws: Workspace, state: BookState) {
   if (Object.keys(state.usage).length) console.log(`tokens: ${count(totals.input)} in, ${count(totals.output)} out, ${count(totals.cacheRead)} cached; reported cost: ${totals.usd === null ? 'unknown' : '$' + totals.usd.toFixed(2)}`);
 }
 
-process.once('SIGINT', () => modelAbort.abort());
-process.once('SIGTERM', () => modelAbort.abort());
+for (const event of ['SIGINT', 'SIGTERM']) process.once(event, () => modelAbort.abort());
 
 main().catch((err) => {
   console.error(`\n✖ ${err.message ?? err}`);

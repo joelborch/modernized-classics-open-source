@@ -1,0 +1,14 @@
+---
+import BaseLayout from "./BaseLayout.astro";
+interface Props { title: string; description: string }
+const { title, description } = Astro.props;
+---
+<BaseLayout {title} {description}>
+  <section class="wrap" style="padding: 3rem 0 1rem">
+    <article class="note">
+      <h1>{title}</h1>
+      <p><em>Last updated – April 21, 2025</em></p>
+      <slot />
+    </article>
+  </section>
+</BaseLayout>

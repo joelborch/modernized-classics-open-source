@@ -8,57 +8,57 @@ import { complete, parseResult, providerConfig } from '../src/providers/cli';
 import { runCommand } from '../src/providers/process';
 import { completeStructured, usageFromError } from '../src/model';
 import { addUsage, zeroUsage } from '../src/providers/types';
+import { tempDir } from './fixtures/temp-dir';
 
-const dirs: string[] = [];
-async function executable(code: string): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'modernize-fake-'));
-  dirs.push(dir);
-  const file = path.join(dir, 'fake-cli.cjs');
-  await fs.writeFile(file, '#!/usr/bin/env node\n' + code, { mode: 0o700 });
+async function executable(code: string) {
+  const file = path.join(await tempDir('modernize-fake-'), 'fake-cli.cjs');
+  const script = `#!/usr/bin/env node
+    const args = process.argv.slice(2);
+    const send = data => console.log(JSON.stringify(data));
+    require('node:stream/consumers').text(process.stdin).then(input => { ${code} });
+  `;
+  await fs.writeFile(file, script, { mode: 0o700 });
   return file;
 }
-afterEach(async () => { vi.unstubAllEnvs(); await Promise.all(dirs.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true }))); });
+afterEach(() => { vi.unstubAllEnvs(); });
 const request = { system: 'Return a short answer', user: 'A naïve reader says “hello”.', effort: 'high' as const };
 
 describe('CLI contracts with real subprocesses (no model accounts)', () => {
-  it.each(['claude', 'codex', 'agy', 'custom'] as const)('runs %s through its wire protocol in a disposable directory', async provider => {
-    const cli = await executable(`
-      const fs = require('fs');
-      const args = process.argv.slice(2);
-      let input = '';
-      process.stdin.setEncoding('utf8'); process.stdin.on('data', x => input += x);
-      process.stdin.on('end', () => {
-        if (${JSON.stringify(provider)} === 'claude') {
-          if (args[args.indexOf('--tools') + 1] !== '') process.exit(11);
-          console.log(JSON.stringify({result:input, usage:{output_tokens:3}}));
-        } else if (${JSON.stringify(provider)} === 'codex') {
-          if (!args.includes('read-only') || !args.includes('--ignore-user-config')) process.exit(12);
-          console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:input}}));
-          console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:4,output_tokens:3}}));
-        } else if (${JSON.stringify(provider)} === 'agy') {
-          if (!args.includes('--sandbox') || !args.includes('stream-json') || args.includes('-p')) process.exit(13);
-          const r = JSON.parse(input);
-          if (r.event !== 'user' || r.message.role !== 'user') process.exit(15);
-          console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response:r.message.content}}));
-        } else {
-          const r = JSON.parse(input);
-          if (r.protocol !== 1 || r.model !== 'fixture-model') process.exit(14);
-          console.log(JSON.stringify({protocol:1,text:r.prompt}));
-        }
-      });
-    `);
-    const result = await complete(request, { provider, model: 'fixture-model', executable: cli, args: [], timeoutMs: 5000 });
+  it.each([
+    ['claude', `
+      if (args[args.indexOf('--tools') + 1] !== '') process.exit(11);
+      send({ result: input, usage: { output_tokens: 3 } });
+    `],
+    ['codex', `
+      if (!args.includes('read-only') || !args.includes('--ignore-user-config')) process.exit(12);
+      send({ type: 'item.completed', item: { type: 'agent_message', text: input } });
+      send({ type: 'turn.completed', usage: { input_tokens: 4, output_tokens: 3 } });
+    `],
+    ['agy', `
+      if (!args.includes('--sandbox') || !args.includes('stream-json') || args.includes('-p')) process.exit(13);
+      const r = JSON.parse(input);
+      if (r.event !== 'user' || r.message.role !== 'user') process.exit(15);
+      send({ event: 'result', result: { status: 'SUCCESS', response: r.message.content } });
+    `],
+    ['custom', `
+      const r = JSON.parse(input);
+      if (r.protocol !== 1 || r.model !== 'fixture-model') process.exit(14);
+      send({ protocol: 1, text: r.prompt });
+    `],
+  ] as const)('runs %s through its wire protocol in a disposable directory', async (provider, code) => {
+    const result = await complete(request, { provider, model: 'fixture-model', executable: await executable(code), args: [], timeoutMs: 5000 });
     expect(result.text).toContain(request.user);
     expect(result.usage.usd).toBeNull();
   });
 
   it('validates custom structured responses centrally and does not print rejected content', async () => {
-    const cli = await executable("process.stdin.resume(); process.stdin.on('end',()=>console.log(JSON.stringify({protocol:1,data:{answer:'private-invalid-value'},usage:{input:7,output:3,cacheRead:0,usd:0.01}})));");
-    vi.stubEnv('MODERNIZE_PROVIDER', 'custom'); vi.stubEnv('MODERNIZE_MODEL', 'fixture'); vi.stubEnv('MODERNIZE_CLI', cli);
+    const usage = { input: 7, output: 3, cacheRead: 0, usd: 0.01 };
+    const cli = await executable(`send({ protocol: 1, data: { answer: 'private-invalid-value' }, usage: ${JSON.stringify(usage)} });`);
+    vi.stubEnv('MODERNIZE_PROVIDER', 'custom').stubEnv('MODERNIZE_MODEL', 'fixture').stubEnv('MODERNIZE_CLI', cli);
     const error = await completeStructured({ ...request, schema: z.object({ answer: z.number() }) }).catch(e => e);
     expect(error).toBeInstanceOf(Error);
     expect(error.message).toContain('Structured output failed validation');
-    expect(usageFromError(error)).toEqual({ input: 7, output: 3, cacheRead: 0, usd: 0.01 });
+    expect(usageFromError(error)).toEqual(usage);
   });
 
   it('times out and cancels a process, bounds its output and reports startup failures', async () => {
@@ -66,9 +66,9 @@ describe('CLI contracts with real subprocesses (no model accounts)', () => {
     await expect(runCommand(config)).rejects.toThrow('timed out');
     const controller = new AbortController();
     const pending = runCommand({ ...config, timeoutMs: 5000, signal: controller.signal });
-    controller.abort(); await expect(pending).rejects.toThrow('cancelled');
-    const alreadyAborted = new AbortController(); alreadyAborted.abort();
-    await expect(runCommand({ ...config, signal: alreadyAborted.signal })).rejects.toThrow('cancelled');
+    controller.abort();
+    await expect(pending).rejects.toThrow('cancelled');
+    await expect(runCommand({ ...config, signal: AbortSignal.abort() })).rejects.toThrow('cancelled');
     await expect(runCommand({ ...config, timeoutMs: 5000, args: ['-e', "console.log('x'.repeat(100))"], maxBytes: 8 })).rejects.toThrow('byte limit');
     await expect(runCommand({ ...config, executable: '/nonexistent/modernize-cli' })).rejects.toThrow('Could not start');
   });

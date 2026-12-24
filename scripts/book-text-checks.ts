@@ -1,33 +1,19 @@
 // Detect model commentary, stitched repeats, and out-of-order chapters.
-export interface BookTextProblem {
-  kind: 'leftover' | 'duplicate' | 'numbering';
-  line: number;
-  detail: string;
-}
+type Kind = 'leftover' | 'duplicate' | 'numbering';
+export interface BookTextProblem { kind: Kind; line: number; detail: string }
+/** Every exception must explain why the trimmed line prefix is acceptable. */
+export interface BookTextAllowance { kind: Kind; startsWith: string; reason: string }
 
-export interface BookTextAllowance {
-  kind: BookTextProblem['kind'];
-  /** The offending line must start with this text (after trimming). */
-  startsWith: string;
-  /** Why this is acceptable. Required so every exception is explained. */
-  reason: string;
-}
-
-const LEFTOVER_PATTERNS: RegExp[] = [
-  /\b(I'm|I am) (only |just )?a language model\b/i,
-  /\bas an AI\b/i,
-  /\bI'm (unable|not able) to (help|assist)\b/i,
+const LEFTOVER_PATTERNS = [
+  /\b((I'm|I am) (only |just )?a language model|as an AI)\b/i,
+  /\bI'm ((unable|not able) to (help|assist)|designed solely to process|ready to (simplify|rewrite|modernize))\b/i,
   /\bI can't (help|assist) (you )?with that\b/i,
-  /\bI'm designed solely to process\b/i,
   /^The (rest of the )?provided (text|passage|excerpt|section|chunk)\b/i,
   /\b(project guidelines|Mission Objective)\b/,
-  /\bno rewrite of this (footnote )?material\b/i,
+  /\b(no rewrite of this (footnote )?material|simplified rewrite|original prompt)\b/i,
   /^(Okay|Sure|Certainly),? (I'm|I am|I'll|here is|here's) (ready|the (rewritten|modernized|simplified))/i,
-  /\bI'm ready to (simplify|rewrite|modernize)\b/i,
   /\b(this|the) (chunk|submission) (you|provided)\b/i,
   /^Here is the (continued|final|rest of the)? ?(simplified |modernized )?rewrite\b/i,
-  /\bsimplified rewrite\b/i,
-  /\boriginal prompt\b/i,
   /\bThe original text (implies|refers to|provides|does not)\b/i,
   /\b(which were in the original text but are summarized here|based on the author's (textual )?description)\b/i,
   /^(Okay|Alright),? let's continue\b/i,
@@ -40,14 +26,13 @@ const NUMBER_WORDS: Record<string, number> = {
 };
 
 const ROMAN: Record<string, number> = { i: 1, v: 5, x: 10, l: 50, c: 100, d: 500, m: 1000 };
-function parseNumber(token: string): number | null {
+function parseNumber(token: string) {
   if (/^\d+$/.test(token)) return Number(token);
-  const lower = token.toLowerCase();
-  if (!/^[ivxlcdm]+$/.test(lower)) return NUMBER_WORDS[lower] ?? null;
+  if (!/^[ivxlcdm]+$/.test(token)) return NUMBER_WORDS[token] ?? null;
   let total = 0;
-  for (let i = 0; i < lower.length; i++) {
-    const value = ROMAN[lower[i]];
-    total += value < ROMAN[lower[i + 1]] ? -value : value;
+  for (let i = 0; i < token.length; i++) {
+    const value = ROMAN[token[i]];
+    total += value < ROMAN[token[i + 1]] ? -value : value;
   }
   return total;
 }
@@ -62,7 +47,7 @@ function* bodyLines(markdown: string) {
   }
 }
 
-const SEQUENCE_HEADING = /^(#{1,4})\s+\**(Book|Chapter|Lecture|Part|Essay)\s+([0-9]+|[A-Za-z]+)\b/i;
+const SEQUENCE_HEADING = /^#{1,4}\s+\**(Book|Chapter|Lecture|Part|Essay)\s+([0-9]+|[A-Za-z]+)\b/i;
 
 export function checkBookText(markdown: string, allowances: BookTextAllowance[] = []): BookTextProblem[] {
   const problems: BookTextProblem[] = [];
@@ -71,36 +56,31 @@ export function checkBookText(markdown: string, allowances: BookTextAllowance[] 
 
   for (const { text, line } of bodyLines(markdown)) {
     const trimmed = text.trimEnd();
-    function report(kind: BookTextProblem['kind'], detail: string) {
-      if (!allowances.some(a => a.kind === kind && trimmed.startsWith(a.startsWith))) {
-        problems.push({ kind, line, detail });
-      }
+    function report(kind: Kind, detail: string) {
+      if (!allowances.some(a => a.kind === kind && trimmed.startsWith(a.startsWith))) problems.push({ kind, line, detail });
     }
     if (LEFTOVER_PATTERNS.some(pattern => pattern.test(trimmed))) report('leftover', trimmed.slice(0, 120));
     const norm = trimmed.toLowerCase().replace(/[^a-z ]/g, '').replace(/ +/g, ' ').trim();
     if (norm.length >= 160) {
-      const key = norm.slice(0, 120);
-      const first = seen.get(key);
+      const key = norm.slice(0, 120), first = seen.get(key);
       if (first) report('duplicate', `repeats line ${first}: ${trimmed.slice(0, 100)}`);
       else seen.set(key, line);
     }
 
-    const level = /^(#{1,6})\s/.exec(trimmed)?.[1].length;
-    if (!level) continue;
-    const heading = SEQUENCE_HEADING.exec(trimmed);
-    const kind = heading?.[2].toLowerCase();
+    const marks = /^(#{1,6})\s/.exec(trimmed)?.[1];
+    if (!marks) continue;
+    const [, label, token] = SEQUENCE_HEADING.exec(trimmed) ?? [];
+    const kind = label?.toLowerCase();
     // Every heading resets deeper levels. Parts also restart books, and both restart chapters.
     for (const series of lastNumber.keys()) {
-      const [marks, previous] = series.split(' ');
-      if (marks.length > level || (kind === 'part' && previous !== 'part')
+      const [depth, previous] = series.split(' ');
+      if (depth.length > marks.length || (kind === 'part' && previous !== 'part')
         || (kind === 'book' && previous !== 'book' && previous !== 'part')) lastNumber.delete(series);
     }
-    if (!heading) continue;
-    const [, marks, label, token] = heading;
-    const n = parseNumber(token);
+    if (!token) continue;
+    const n = parseNumber(token.toLowerCase());
     if (n === null) continue;
-    const series = `${marks} ${kind}`;
-    const prev = lastNumber.get(series);
+    const series = `${marks} ${kind}`, prev = lastNumber.get(series);
     if (prev && n <= prev.n) report('numbering', `${label} ${token} follows ${label} ${prev.n} at line ${prev.line}`);
     lastNumber.set(series, { n, line });
   }
@@ -110,8 +90,7 @@ export function checkBookText(markdown: string, allowances: BookTextAllowance[] 
 /** Older pipeline runs sometimes turned prose into bulleted outlines. */
 export const MAX_BULLET_SHARE = 0.06;
 export function bulletShare(markdown: string) {
-  let bullets = 0;
-  let blocks = 0;
+  let bullets = 0, blocks = 0;
   for (const { text } of bodyLines(markdown)) {
     if (/^(?:[#|>]|---)/.test(text)) continue;
     blocks++;

@@ -19,8 +19,7 @@ function decodePng(buf) {
   const idat = [];
   let header, palette;
   for (let pos = 8; pos < buf.length;) {
-    const len = buf.readUInt32BE(pos);
-    const type = buf.toString('ascii', pos + 4, pos + 8);
+    const len = buf.readUInt32BE(pos), type = buf.toString('ascii', pos + 4, pos + 8);
     const data = buf.subarray(pos + 8, pos + 8 + len);
     if (type === 'IHDR') header = data;
     if (type === 'PLTE') palette = data;
@@ -34,23 +33,17 @@ function decodePng(buf) {
   const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[colorType];
   if (!channels) throw new Error(`unsupported colour type ${colorType}`);
   const raw = inflateSync(Buffer.concat(idat));
-  const stride = width * channels;
-  const out = Buffer.alloc(height * stride);
+  const stride = width * channels, out = Buffer.alloc(height * stride);
   let inPos = 0;
   for (let row = 0; row < out.length; row += stride) {
     const filter = raw[inPos++];
+    if (filter === undefined || filter > 4) throw new Error(`bad filter ${filter}`);
     for (let i = row; i < row + stride; i++) {
-      const left = i >= row + channels ? out[i - channels] : 0;
-      const up = out[i - stride] ?? 0;
-      const v = raw[inPos++];
-      switch (filter) {
-        case 0: out[i] = v; break;
-        case 1: out[i] = v + left; break;
-        case 2: out[i] = v + up; break;
-        case 3: out[i] = v + ((left + up) >> 1); break;
-        case 4: out[i] = v + paeth(left, up, row && i >= row + channels ? out[i - stride - channels] : 0); break;
-        default: throw new Error(`bad filter ${filter}`);
-      }
+      const left = i >= row + channels ? out[i - channels] : 0, up = out[i - stride] ?? 0;
+      const value = raw[inPos++];
+      if (filter === 4) out[i] = value + paeth(left, up, row && i >= row + channels ? out[i - stride - channels] : 0);
+      else if (filter === 3) out[i] = value + ((left + up) >> 1);
+      else out[i] = value + (filter === 1 ? left : filter === 2 ? up : 0);
     }
   }
   function rgbAt(x, y) {
@@ -65,14 +58,11 @@ function decodePng(buf) {
 function rgbToHsl(r, g, b) {
   r /= 255; g /= 255; b /= 255;
   const max = Math.max(r, g, b), min = Math.min(r, g, b);
-  const l = (max + min) / 2;
-  if (max === min) return [0, 0, l];
-  const d = max - min;
-  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-  let h;
-  if (max === r) h = ((g - b) / d + (g < b ? 6 : 0));
-  else if (max === g) h = (b - r) / d + 2;
-  else h = (r - g) / d + 4;
+  const l = (max + min) / 2, d = max - min;
+  if (d === 0) return [0, 0, l];
+  const s = d / (l > 0.5 ? 2 - max - min : max + min);
+  const h = max === r ? (g - b) / d + (g < b ? 6 : 0)
+    : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
   return [h * 60, s, l];
 }
 
@@ -100,11 +90,9 @@ function seriesColor(img) {
       bins.set(key, entry);
     }
   }
-  if (bins.size === 0) return null;
-  const best = [...bins.values()].sort((a, b) => b.weight - a.weight)[0];
-  const h = best.h / best.weight;
-  const s = Math.min(0.72, Math.max(0.42, best.s / best.weight));
-  return hslToHex(h, s, 0.38);
+  if (!bins.size) return null;
+  const [{ h, s, weight }] = [...bins.values()].sort((a, b) => b.weight - a.weight);
+  return hslToHex(h / weight, Math.min(0.72, Math.max(0.42, s / weight)), 0.38);
 }
 
 const result = {};
@@ -115,9 +103,7 @@ for (const slug of readdirSync(booksDir).sort()) {
     const hex = seriesColor(decodePng(readFileSync(cover)));
     if (hex) result[slug] = hex;
     console.log(`${slug.padEnd(44)} ${hex ?? 'no saturated colour'}`);
-  } catch (error) {
-    console.error(`${slug}: ${error.message}`);
-  }
+  } catch (error) { console.error(`${slug}: ${error.message}`); }
 }
 writeFileSync(outFile, JSON.stringify(result, null, 2) + '\n');
 console.log(`wrote ${outFile}`);

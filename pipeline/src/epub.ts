@@ -3,32 +3,16 @@ import AdmZip from 'adm-zip';
 import { parseStringPromise as parseXml } from 'xml2js';
 import { parse as parseHtml, type HTMLElement } from 'node-html-parser';
 
-export interface SpineItem {
-  id: string;
-  href: string;
-  title: string | null;
-  text: string;
+interface ManifestItem { id: string; href: string; 'media-type'?: string; properties?: string }
+export interface SpineItem extends Pick<ManifestItem, 'id' | 'href'> {
+  title: string | null; text: string; inNav: boolean;
   ids: string[]; // All manifest ids merged from _split_ files.
-  inNav: boolean;
 }
-
-export interface EpubBook {
-  title: string;
-  author: string;
-  items: SpineItem[];
-}
-
-interface ManifestItem {
-  id: string;
-  href: string;
-  'media-type'?: string;
-  properties?: string;
-}
+export interface EpubBook { title: string; author: string; items: SpineItem[] }
 
 /** Keep paragraph gaps, collapse all other whitespace. */
-export function cleanText(s: string): string {
-  return s.replace(/\r?\n[ \t]*\r?\n/g, '\n\n').replace(/[^\S\n]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
-}
+export const cleanText = (s: string) =>
+  s.replace(/\r?\n[ \t]*\r?\n/g, '\n\n').replace(/[^\S\n]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
 
 function detectTitle(root: HTMLElement): string | null {
   const heading = root.querySelector('h1,h2,h3,h4,h5,h6');
@@ -48,27 +32,22 @@ export async function readEpub(epubPath: string): Promise<EpubBook> {
   const container = await parseXml(zip.readAsText('META-INF/container.xml'));
   const opfPath: string = container.container.rootfiles[0].rootfile[0].$['full-path'];
   const { package: opf } = await parseXml(zip.readAsText(opfPath));
-  const dir = posix.dirname(opfPath);
-  const read = (href: string) => zip.readAsText(posix.join(dir, href));
+  const read = (href: string) => zip.readAsText(posix.join(posix.dirname(opfPath), href));
   const meta = opf.metadata?.[0] ?? {};
   const title = textOf(meta['dc:title']) || path.basename(epubPath, '.epub');
   const author = textOf(meta['dc:creator']) || 'Unknown';
   const manifest: ManifestItem[] = opf.manifest[0].item.map((item: { $: ManifestItem }) => item.$);
-  const byId = new Map(manifest.map(m => [m.id, m]));
 
   // Prefer EPUB3 nav titles and keep the first link to each document.
   const navTitles = new Map<string, string>();
   function addTitle(link: string | undefined, label: string) {
-    const href = link?.split('#')[0];
-    const text = cleanText(label);
+    const href = link?.split('#')[0], text = cleanText(label);
     if (href && text && !navTitles.has(href)) navTitles.set(href, text);
   }
   const nav = manifest.find(m => m.properties?.includes('nav'));
   const ncx = manifest.find(m => m['media-type'] === 'application/x-dtbncx+xml');
   if (nav) {
-    for (const a of parseHtml(read(nav.href)).querySelectorAll('nav a')) {
-      addTitle(a.getAttribute('href'), a.textContent ?? '');
-    }
+    parseHtml(read(nav.href)).querySelectorAll('nav a').forEach(a => addTitle(a.getAttribute('href'), a.textContent ?? ''));
   } else if (ncx) {
     function walk(points: any[]) {
       for (const p of points) {
@@ -76,25 +55,21 @@ export async function readEpub(epubPath: string): Promise<EpubBook> {
         if (p.navPoint) walk(p.navPoint);
       }
     }
-    try {
-      const doc = await parseXml(read(ncx.href));
-      walk(doc?.ncx?.navMap?.[0]?.navPoint ?? []);
-    } catch { /* NCX is optional and may be malformed. */ }
+    try { walk((await parseXml(read(ncx.href)))?.ncx?.navMap?.[0]?.navPoint ?? []); }
+    catch { /* NCX is optional and may be malformed. */ }
   }
 
   const items: SpineItem[] = [];
-  const consumed = new Set<string>();
-  for (const ref of opf.spine[0].itemref) {
-    const id = ref.$.idref;
-    const item = byId.get(id);
-    if (!item || consumed.has(id)) continue;
+  const remaining = new Map(manifest.map(m => [m.id, m]));
+  for (const { $: { idref } } of opf.spine[0].itemref) {
+    const item = remaining.get(idref);
+    if (!item) continue;
     const group = splitGroup(item, manifest);
-    const ids = group.map(g => g.id);
-    const navTitle = group.map(g => navTitles.get(g.href)).find(Boolean);
-    let heading: string | null = null;
+    let navTitle: string | undefined, heading: string | null = null;
     const texts: string[] = [];
     for (const part of group) {
-      consumed.add(part.id);
+      remaining.delete(part.id);
+      navTitle ??= navTitles.get(part.href);
       let doc: HTMLElement;
       try { doc = parseHtml(read(part.href)); }
       catch { continue; }
@@ -105,28 +80,24 @@ export async function readEpub(epubPath: string): Promise<EpubBook> {
       const text = cleanText(body.structuredText.replace(/[ \t]*\n[ \t]*/g, '\n\n'));
       if (text) texts.push(text);
     }
-    items.push({
-      id, href: item.href, title: navTitle ?? heading,
-      text: texts.join('\n\n'), ids, inNav: Boolean(navTitle),
-    });
+    items.push({ id: item.id, href: item.href, title: navTitle ?? heading,
+      text: texts.join('\n\n'), ids: group.map(g => g.id), inNav: Boolean(navTitle) });
   }
   return { title, author, items };
 }
 
 /** Match sibling files by directory, prefix and extension, then order numerically. */
-function splitGroup(item: ManifestItem, manifest: ManifestItem[]): ManifestItem[] {
-  const { name, ext } = posix.parse(item.href);
+function splitGroup(item: ManifestItem, manifest: ManifestItem[]) {
+  const { name, ext } = posix.parse(item.href), dir = posix.dirname(item.href);
   const pattern = /^(.*)_split_(\d+)$/;
   const split = name.match(pattern);
   if (!split) return [item];
-  const dir = posix.dirname(item.href);
-  const siblings = manifest.flatMap(part => {
+  return manifest.flatMap(part => {
     if (posix.dirname(part.href) !== dir) return [];
     const file = posix.parse(part.href);
     const match = file.name.match(pattern);
     return file.ext === ext && match?.[1] === split[1] ? [{ part, index: Number(match[2]) }] : [];
-  });
-  return siblings.sort((a, b) => a.index - b.index).map(s => s.part);
+  }).sort((a, b) => a.index - b.index).map(s => s.part);
 }
 
 export function buildCatalogue(book: EpubBook, previewChars: number): string {

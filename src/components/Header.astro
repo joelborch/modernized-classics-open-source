@@ -30,30 +30,18 @@ const current = (path: string) => Astro.url.pathname.startsWith(path) ? 'page' :
 
 <style>
   .site-header { border-bottom: var(--rule); background: var(--paper); }
-  .site-header-row {
-    display: grid; grid-template-columns: 1fr auto auto;
-    align-items: center; gap: 0.75rem; min-height: var(--site-header-h);
-  }
-  .wordmark {
-    display: flex; flex-direction: column; justify-content: center;
-    line-height: 1; padding: 0.6rem 0; text-decoration: none;
-  }
-  .wordmark-main {
-    font-size: 1.0625rem; font-weight: 500; letter-spacing: -0.01em; white-space: nowrap;
-  }
+  .site-header-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 0.75rem; min-height: var(--site-header-h); }
+  .wordmark { display: flex; flex-direction: column; justify-content: center; line-height: 1; padding: 0.6rem 0; text-decoration: none; }
+  .wordmark-main { font-size: 1.0625rem; font-weight: 500; letter-spacing: -0.01em; white-space: nowrap; }
   .wordmark-sub { display: none; margin-top: 0.3rem; letter-spacing: 0.08em; font-size: 0.625rem; }
   .site-nav { display: flex; gap: 0.9rem; }
-  .site-nav-ext { display: none; }
-  .theme-set { display: none; gap: 0.25rem; }
-  .theme-cycle, .theme-swatch {
-    width: 1.75rem; height: 1.75rem; border-radius: 50%;
-    display: grid; place-items: center;
-  }
+  .site-nav-ext, .theme-set { display: none; }
+  .theme-set { gap: 0.25rem; }
+  .theme-cycle, .theme-swatch { width: 1.75rem; height: 1.75rem; border-radius: 50%; display: grid; place-items: center; }
   .theme-cycle, .theme-swatch[aria-pressed='true'] { box-shadow: 0 0 0 1px var(--series-rule); }
   .swatch {
-    width: 0.875rem; height: 0.875rem; border-radius: 50%;
+    width: 0.875rem; height: 0.875rem; border-radius: 50%; transition: transform var(--transition);
     box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
-    transition: transform var(--transition);
   }
   .swatch-light { background: #f6f7f8; }
   .swatch-sepia { background: #f3ecdc; }
@@ -73,8 +61,8 @@ const current = (path: string) => Astro.url.pathname.startsWith(path) ? 'page' :
 <script>
   // Both the header and reader menu use these controls.
   const root = document.documentElement;
-  const buttons = document.querySelectorAll<HTMLButtonElement>('[data-set-theme]');
-  const themes = Array.from(document.querySelectorAll<HTMLElement>('.theme-set [data-set-theme]'), b => b.dataset.setTheme!);
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-set-theme]')];
+  const themes = buttons.filter(b => b.classList.contains('theme-swatch')).map(b => b.dataset.setTheme!);
   const current = () => root.dataset.theme || 'light';
 
   function syncThemeButtons() {
@@ -89,9 +77,8 @@ const current = (path: string) => Astro.url.pathname.startsWith(path) ? 'page' :
     document.dispatchEvent(new CustomEvent('mc:theme', { detail: theme }));
   }
 
-  document.getElementById('theme-cycle')!.addEventListener('click', () => {
-    setTheme(themes[(themes.indexOf(current()) + 1) % themes.length]);
-  });
+  const cycle = () => setTheme(themes[(themes.indexOf(current()) + 1) % themes.length]);
+  document.getElementById('theme-cycle')!.addEventListener('click', cycle);
   buttons.forEach(b => b.addEventListener('click', () => setTheme(b.dataset.setTheme!)));
   document.addEventListener('mc:theme', syncThemeButtons);
   syncThemeButtons();
