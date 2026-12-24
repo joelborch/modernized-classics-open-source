@@ -2,9 +2,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { z } from 'zod';
-import { completeStructured, loadPrompt, modelAbort, usageFromError } from '../model.js';
-import { BOOKS_DIR, ROOT, SETTINGS, validateSlug } from '../config.js';
-import { Workspace, markDone, addStageUsage, type BookState } from '../state.js';
+import { modelAbort } from '../model.js';
+import { watchCancellation } from '../providers/process.js';
+import { generateMetadata } from './structured.js';
+import { BOOKS_DIR, ROOT, validateSlug } from '../config.js';
+import { Workspace, markDone, type BookState } from '../state.js';
 
 const FrontmatterSchema = z.object({
   title: z.string(),
@@ -16,10 +18,9 @@ const FrontmatterSchema = z.object({
   coverPrompt: z.string(),
 });
 
-/**
- * Write src/content/books/<slug>/index.md with generated frontmatter,
- * plus cover-prompt.txt for whoever makes the cover, then build the EPUB.
- */
+const exists = (file: string) => fs.access(file).then(() => true, () => false);
+const yaml = JSON.stringify;
+
 export async function publish(ws: Workspace, state: BookState, opts: { epub: boolean; force?: boolean }): Promise<string> {
   validateSlug(ws.slug);
   validateSlug(state.slug);
@@ -31,43 +32,19 @@ export async function publish(ws: Workspace, state: BookState, opts: { epub: boo
   }
 
   const target = path.join(dir, 'index.md');
-  const alreadyExists = await fs
-    .access(target)
-    .then(() => true)
-    .catch(() => false);
-
-  if (alreadyExists && !opts.force) {
+  if (await exists(target) && !opts.force) {
     throw new Error(`Destination "${target}" already exists. Pass --force to overwrite published book.`);
   }
 
   const book = await ws.readText('book.md');
   if (!book) throw new Error('book.md missing; run assemble first.');
 
-  let generated;
-  try {
-    generated = await completeStructured({
-      system: await loadPrompt('frontmatter'),
-      user: `Source title: ${state.title}\nSource author: ${state.author}\n\nOpening of the modernized text:\n\n${book.slice(0, 6000)}`,
-      effort: SETTINGS.effort.frontmatter,
-      schema: FrontmatterSchema,
-    });
-  } catch (error) {
-    const failedUsage = usageFromError(error);
-    if (failedUsage) addStageUsage(state, 'frontmatter', failedUsage);
-    await ws.save(state);
-    throw error;
-  }
-  const { data: fm, usage } = generated;
-  addStageUsage(state, 'frontmatter', usage);
-  await ws.save(state);
+  const user = `Source title: ${state.title}\nSource author: ${state.author}\n\nOpening of the modernized text:\n\n${book.slice(0, 6000)}`;
+  const fm = await generateMetadata(ws, state, 'frontmatter', user, FrontmatterSchema);
   throwIfCancelled(modelAbort.signal);
 
   await fs.mkdir(dir, { recursive: true });
-  const hasCover = await fs
-    .access(path.join(dir, 'cover.png'))
-    .then(() => true)
-    .catch(() => false);
-
+  const hasCover = await exists(path.join(dir, 'cover.png'));
   const frontmatter = [
     '---',
     `title: ${yaml(fm.title)}`,
@@ -102,10 +79,6 @@ export async function publish(ws: Workspace, state: BookState, opts: { epub: boo
   return target;
 }
 
-function yaml(s: string): string {
-  return JSON.stringify(s);
-}
-
 function throwIfCancelled(signal: AbortSignal): void {
   if (signal.aborted) throw new Error('Run cancelled');
 }
@@ -120,34 +93,9 @@ function run(cmd: string, args: string[], signal: AbortSignal): Promise<void> {
       detached: process.platform !== 'win32',
     });
     let cancelled = false;
-    let escalation: ReturnType<typeof setTimeout> | undefined;
-    const kill = (childSignal: NodeJS.Signals) => {
-      if (!p.pid) return;
-      try {
-        if (process.platform === 'win32') p.kill(childSignal);
-        else process.kill(-p.pid, childSignal);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') reject(error);
-      }
-    };
-    const abort = () => {
-      if (cancelled) return;
-      cancelled = true;
-      kill('SIGTERM');
-      escalation = setTimeout(() => kill('SIGKILL'), 1000);
-    };
-    const cleanup = () => {
-      if (escalation) clearTimeout(escalation);
-      signal.removeEventListener('abort', abort);
-    };
-    signal.addEventListener('abort', abort, { once: true });
-    if (signal.aborted) abort();
-    p.on('error', (error) => {
-      cleanup();
-      reject(error);
-    });
+    watchCancellation(p, signal, () => { cancelled = true; }, reject);
+    p.on('error', reject);
     p.on('close', (code) => {
-      cleanup();
       if (cancelled) reject(new Error('Run cancelled'));
       else if (code === 0) resolve();
       else reject(new Error(`${cmd} ${args.join(' ')} exited ${code}`));

@@ -6,21 +6,12 @@ export const EPUB_LICENSE_URL = 'https://creativecommons.org/licenses/by/4.0/';
 export const EPUB_RIGHTS =
   'To the extent Modernized Classics holds copyright or related rights in this modern-English adaptation, those rights are licensed under CC BY 4.0. No rights are claimed in underlying public-domain source text or third-party material.';
 
-export interface EpubChapter {
-  title: string;
-  html: string;
-  includeInToc?: boolean;
-}
-
-export interface EpubCover {
-  data: Buffer;
-  mediaType: 'image/jpeg' | 'image/png';
-}
-
+export interface EpubChapter { title: string; html: string; includeInToc?: boolean }
+export interface EpubCover { data: Buffer; mediaType: 'image/jpeg' | 'image/png' }
 export interface EpubImage {
   href: string;
   data: Buffer;
-  mediaType: 'image/jpeg' | 'image/png' | 'image/svg+xml';
+  mediaType: EpubCover['mediaType'] | 'image/svg+xml';
 }
 
 export interface EpubPackageOptions {
@@ -63,111 +54,82 @@ function addEntry(zip: AdmZip, name: string, data: Buffer | string, stored = fal
   if (stored) entry.header.method = 0;
 }
 
+const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
+
 function stableIdentifier(options: EpubPackageOptions): string {
-  const coverHash = options.cover
-    ? createHash('sha256').update(options.cover.data).digest('hex')
-    : null;
-  const digest = createHash('sha256')
-    .update(
-      JSON.stringify({
-        title: options.title,
-        author: options.author,
-        chapters: options.chapters,
-        coverHash,
-        images: options.images?.map(image => ({
-          href: image.href, mediaType: image.mediaType,
-          hash: createHash('sha256').update(image.data).digest('hex')
-        })),
-        description: options.description,
-        language: options.language,
-        publicationYear: options.publicationYear,
-        modifiedYear: options.modifiedYear,
-        publisher: options.publisher,
-        tocTitle: options.tocTitle
-      })
-    )
-    .digest('hex');
+  // Keep the serialization order independent of the caller's property order.
+  const { title, author, chapters, cover, images, description, language,
+    publicationYear, modifiedYear, publisher, tocTitle } = options;
+  const digest = sha256(JSON.stringify({
+    title, author, chapters, coverHash: cover ? sha256(cover.data) : null,
+    images: images?.map(({ href, mediaType, data }) => ({ href, mediaType, hash: sha256(data) })),
+    description, language, publicationYear, modifiedYear, publisher, tocTitle
+  }));
   return `urn:sha256:${digest}`;
 }
 
-function chapterDocument(title: string, html: string, language: string): string {
+// Assign paths before filtering, so both navigation formats link to the same spine entries.
+function publication(options: EpubPackageOptions) {
+  const chapters = options.chapters.map(({ title, html, includeInToc }, i) => ({
+    id: `chapter-${i + 1}`, href: `text/chapter-${String(i + 1).padStart(3, '0')}.xhtml`,
+    title: escapeXml(title), html, includeInToc
+  }));
+  return {
+    options, chapters, toc: chapters.filter(chapter => chapter.includeInToc !== false),
+    identifier: stableIdentifier(options), language: escapeXml(options.language ?? 'en'),
+    title: escapeXml(options.title), tocTitle: escapeXml(options.tocTitle ?? 'Table of Contents'),
+    coverHref: options.cover?.mediaType === 'image/png' ? 'cover.png' : 'cover.jpg'
+  };
+}
+type Publication = ReturnType<typeof publication>;
+
+function xhtml(language: string, title: string, kind: 'cover' | 'chapter' | 'nav', body: string) {
+  const attributes = kind === 'cover' ? ' class="cover-page" epub:type="cover"' : '';
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${escapeXml(language)}" xml:lang="${escapeXml(language)}">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${language}" xml:lang="${language}">
 <head>
   <meta charset="UTF-8" />
-  <title>${escapeXml(title)}</title>
-  <link rel="stylesheet" type="text/css" href="../style.css" />
+  <title>${title}</title>
+  <link rel="stylesheet" type="text/css" href="${kind === 'chapter' ? '../' : ''}style.css" />
 </head>
-<body>
-  <section epub:type="chapter">
-    <h1>${escapeXml(title)}</h1>
-${normalizeXhtmlFragment(html)}
-  </section>
+<body${attributes}>
+${body}
 </body>
 </html>
 `;
 }
 
-function navigationDocument(options: EpubPackageOptions, language: string): string {
-  const tocItems = options.chapters
-    .map((chapter, index) => ({ chapter, index }))
-    .filter(({ chapter }) => chapter.includeInToc !== false)
-    .map(
-      ({ chapter, index }) =>
-        `      <li><a href="text/chapter-${String(index + 1).padStart(3, '0')}.xhtml">${escapeXml(chapter.title)}</a></li>`
-    )
-    .join('\n');
-  const coverLandmark = options.cover
-    ? '      <li><a epub:type="cover" href="cover.xhtml">Cover</a></li>\n'
-    : '';
-
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${escapeXml(language)}" xml:lang="${escapeXml(language)}">
-<head>
-  <meta charset="UTF-8" />
-  <title>${escapeXml(options.tocTitle ?? 'Table of Contents')}</title>
-  <link rel="stylesheet" type="text/css" href="style.css" />
-</head>
-<body>
-  <nav epub:type="toc" id="toc">
-    <h1>${escapeXml(options.tocTitle ?? 'Table of Contents')}</h1>
+function navigationDocument({ toc, chapters, tocTitle, language, options }: Publication) {
+  const tocItems = toc.map(({ href, title }) => `      <li><a href="${href}">${title}</a></li>`).join('\n');
+  const coverLandmark = options.cover ? '      <li><a epub:type="cover" href="cover.xhtml">Cover</a></li>\n' : '';
+  return xhtml(language, tocTitle, 'nav', `  <nav epub:type="toc" id="toc">
+    <h1>${tocTitle}</h1>
     <ol>
 ${tocItems}
     </ol>
   </nav>
   <nav epub:type="landmarks" hidden="hidden">
     <ol>
-${coverLandmark}      <li><a epub:type="bodymatter" href="text/chapter-001.xhtml">Start reading</a></li>
+${coverLandmark}      <li><a epub:type="bodymatter" href="${chapters[0].href}">Start reading</a></li>
     </ol>
-  </nav>
-</body>
-</html>
-`;
+  </nav>`);
 }
 
-function ncxDocument(options: EpubPackageOptions, identifier: string, language: string): string {
-  const navPoints = options.chapters
-    .map((chapter, index) => ({ chapter, index }))
-    .filter(({ chapter }) => chapter.includeInToc !== false)
-    .map(
-      ({ chapter, index }, navIndex) => `    <navPoint id="nav-${navIndex + 1}" playOrder="${navIndex + 1}">
-      <navLabel><text>${escapeXml(chapter.title)}</text></navLabel>
-      <content src="text/chapter-${String(index + 1).padStart(3, '0')}.xhtml" />
-    </navPoint>`
-    )
-    .join('\n');
-
+function ncxDocument({ toc, language, identifier, title }: Publication) {
+  const navPoints = toc.map(({ href, title }, i) => `    <navPoint id="nav-${i + 1}" playOrder="${i + 1}">
+      <navLabel><text>${title}</text></navLabel>
+      <content src="${href}" />
+    </navPoint>`).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>
-<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1" xml:lang="${escapeXml(language)}">
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1" xml:lang="${language}">
   <head>
     <meta name="dtb:uid" content="${identifier}" />
     <meta name="dtb:depth" content="1" />
     <meta name="dtb:totalPageCount" content="0" />
     <meta name="dtb:maxPageNumber" content="0" />
   </head>
-  <docTitle><text>${escapeXml(options.title)}</text></docTitle>
+  <docTitle><text>${title}</text></docTitle>
   <navMap>
 ${navPoints}
   </navMap>
@@ -175,56 +137,33 @@ ${navPoints}
 `;
 }
 
-function coverDocument(options: EpubPackageOptions, extension: string, language: string): string {
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${escapeXml(language)}" xml:lang="${escapeXml(language)}">
-<head>
-  <meta charset="UTF-8" />
-  <title>Cover</title>
-  <link rel="stylesheet" type="text/css" href="style.css" />
-</head>
-<body class="cover-page" epub:type="cover">
-  <img src="cover.${extension}" alt="Cover for ${escapeXml(options.title)}" />
-</body>
-</html>
-`;
-}
-
-function packageDocument(options: EpubPackageOptions, identifier: string, language: string): string {
+function packageDocument({ options, identifier, title, language, coverHref, chapters }: Publication) {
   const publisher = options.publisher ?? 'Modernized Books';
   const modifiedYear = options.modifiedYear ?? '2025';
   const coverManifest = options.cover
-    ? `    <item id="cover-image" href="cover.${options.cover.mediaType === 'image/png' ? 'png' : 'jpg'}" media-type="${options.cover.mediaType}" properties="cover-image" />
+    ? `    <item id="cover-image" href="${coverHref}" media-type="${options.cover.mediaType}" properties="cover-image" />
     <item id="cover-page" href="cover.xhtml" media-type="${XHTML_MEDIA_TYPE}" />\n`
     : '';
   const imageManifest = (options.images ?? []).map((image, index) =>
     `    <item id="image-${index + 1}" href="${escapeXml(image.href)}" media-type="${image.mediaType}" />\n`
   ).join('');
-  const chapterManifest = options.chapters
-    .map(
-      (_, index) =>
-        `    <item id="chapter-${index + 1}" href="text/chapter-${String(index + 1).padStart(3, '0')}.xhtml" media-type="${XHTML_MEDIA_TYPE}" />`
-    )
-    .join('\n');
+  const chapterManifest = chapters.map(({ id, href }) =>
+    `    <item id="${id}" href="${href}" media-type="${XHTML_MEDIA_TYPE}" />`
+  ).join('\n');
   const coverSpine = options.cover ? '    <itemref idref="cover-page" linear="no" />\n' : '';
-  const chapterSpine = options.chapters
-    .map((_, index) => `    <itemref idref="chapter-${index + 1}" />`)
-    .join('\n');
-  const description = options.description
-    ? `    <dc:description>${escapeXml(options.description)}</dc:description>\n`
-    : '';
-  const publicationYear = options.publicationYear
-    ? `    <dc:date>${escapeXml(options.publicationYear)}</dc:date>\n`
-    : '';
+  const chapterSpine = chapters.map(({ id }) => `    <itemref idref="${id}" />`).join('\n');
+  const optional = (key: string, value?: string) =>
+    value ? `    <dc:${key}>${escapeXml(value)}</dc:${key}>\n` : '';
+  const description = optional('description', options.description);
+  const publicationYear = optional('date', options.publicationYear);
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id" xml:lang="${escapeXml(language)}" prefix="dcterms: http://purl.org/dc/terms/">
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id" xml:lang="${language}" prefix="dcterms: http://purl.org/dc/terms/">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="book-id">${identifier}</dc:identifier>
-    <dc:title>${escapeXml(options.title)}</dc:title>
+    <dc:title>${title}</dc:title>
     <dc:creator>${escapeXml(options.author)}</dc:creator>
-    <dc:language>${escapeXml(language)}</dc:language>
+    <dc:language>${language}</dc:language>
     <dc:publisher>${escapeXml(publisher)}</dc:publisher>
 ${description}${publicationYear}    <meta property="dcterms:modified">${escapeXml(modifiedYear)}-01-01T00:00:00Z</meta>
     <meta property="dcterms:rights">${escapeXml(EPUB_RIGHTS)}</meta>
@@ -320,32 +259,28 @@ export function createEpub(options: EpubPackageOptions): Buffer {
     }
     imagePaths.add(image.href);
   }
-  const language = options.language ?? 'en';
-  const identifier = stableIdentifier(options);
+  const book = publication(options);
+  const { language, coverHref, chapters } = book;
   const zip = new AdmZip(undefined, { noSort: true });
-
   addEntry(zip, 'mimetype', 'application/epub+zip', true);
   addEntry(zip, 'META-INF/container.xml', containerXml);
-  addEntry(zip, 'OEBPS/content.opf', packageDocument(options, identifier, language));
-  addEntry(zip, 'OEBPS/nav.xhtml', navigationDocument(options, language));
-  addEntry(zip, 'OEBPS/toc.ncx', ncxDocument(options, identifier, language));
+  addEntry(zip, 'OEBPS/content.opf', packageDocument(book));
+  addEntry(zip, 'OEBPS/nav.xhtml', navigationDocument(book));
+  addEntry(zip, 'OEBPS/toc.ncx', ncxDocument(book));
   addEntry(zip, 'OEBPS/style.css', stylesheet);
 
   if (options.cover) {
-    const extension = options.cover.mediaType === 'image/png' ? 'png' : 'jpg';
-    addEntry(zip, `OEBPS/cover.${extension}`, options.cover.data);
-    addEntry(zip, 'OEBPS/cover.xhtml', coverDocument(options, extension, language));
+    addEntry(zip, `OEBPS/${coverHref}`, options.cover.data);
+    const image = `  <img src="${coverHref}" alt="Cover for ${book.title}" />`;
+    addEntry(zip, 'OEBPS/cover.xhtml', xhtml(language, 'Cover', 'cover', image));
   }
-
   for (const image of options.images ?? []) addEntry(zip, `OEBPS/${image.href}`, image.data);
-
-  options.chapters.forEach((chapter, index) => {
-    addEntry(
-      zip,
-      `OEBPS/text/chapter-${String(index + 1).padStart(3, '0')}.xhtml`,
-      chapterDocument(chapter.title, chapter.html, language)
-    );
-  });
-
+  for (const { href, title, html } of chapters) {
+    const body = `  <section epub:type="chapter">
+    <h1>${title}</h1>
+${normalizeXhtmlFragment(html)}
+  </section>`;
+    addEntry(zip, `OEBPS/${href}`, xhtml(language, title, 'chapter', body));
+  }
   return zip.toBuffer();
 }

@@ -5,38 +5,25 @@ import { getFormConfig } from "../lib/form-config";
 
 const books = await getCollection("books");
 const form = getFormConfig();
-const title = "Colophon";
 const description = "How Modernized Classics editions are made: public-domain sources, a machine rewrite into modern English, a fail-closed check of every passage against the original, and an open-source pipeline anyone can run.";
 
 const faqs = [
-  {
-    q: 'How faithful is an edition to the original?',
-    a: 'Every passage of the original is rewritten, and every rewrite is compared against its source passage for dropped content, changed meaning, summarizing, and added commentary. A passage that fails is revised and checked again, up to twice; one that still fails is never published. That is a strong check, not a guarantee: the rewriting and the checking are both done by language models. Treat an edition as a way into the work, and go to the original when a sentence will carry weight.',
-  },
-  {
-    q: 'Why not just read the original?',
-    a: 'You should, when you can. These editions exist for the reader who has tried Locke or Kant or Adam Smith in the original and given up on the sentence structure, not the ideas. A modern reading gets you through the whole argument; the original is still there afterwards.',
-  },
-  {
-    q: 'What does it cost?',
-    a: 'Nothing. There is no account, subscription, or newsletter. Read on the site or download the EPUB.',
-  },
-  {
-    q: 'Can I use an edition in a class, a book club, or a project?',
-    a: 'Yes. The originals are in the public domain and the editions are free to read and share. Credit the site and link to the edition so readers can find the source notes.',
-  },
-  {
-    q: 'How are books chosen?',
-    a: 'They are public-domain works of lasting argument, mostly philosophy, politics, economics, and science, whose language is the main thing standing between a modern reader and the ideas. Fiction is not on the shelf yet.',
-  },
-  {
-    q: 'Can I suggest a book, or add one myself?',
-    a: 'Both. Write to us below with a suggestion. If you want to add one yourself, the pipeline is open source: you run it locally with your own model account and open a pull request with the result and its source notes.',
-  },
+  ['How faithful is an edition to the original?',
+   'Every passage of the original is rewritten, and every rewrite is compared against its source passage for dropped content, changed meaning, summarizing, and added commentary. A passage that fails is revised and checked again, up to twice; one that still fails is never published. That is a strong check, not a guarantee: the rewriting and the checking are both done by language models. Treat an edition as a way into the work, and go to the original when a sentence will carry weight.'],
+  ['Why not just read the original?',
+   'You should, when you can. These editions exist for the reader who has tried Locke or Kant or Adam Smith in the original and given up on the sentence structure, not the ideas. A modern reading gets you through the whole argument; the original is still there afterwards.'],
+  ['What does it cost?',
+   'Nothing. There is no account, subscription, or newsletter. Read on the site or download the EPUB.'],
+  ['Can I use an edition in a class, a book club, or a project?',
+   'Yes. The originals are in the public domain and the editions are free to read and share. Credit the site and link to the edition so readers can find the source notes.'],
+  ['How are books chosen?',
+   'They are public-domain works of lasting argument, mostly philosophy, politics, economics, and science, whose language is the main thing standing between a modern reader and the ideas. Fiction is not on the shelf yet.'],
+  ['Can I suggest a book, or add one myself?',
+   'Both. Write to us below with a suggestion. If you want to add one yourself, the pipeline is open source: you run it locally with your own model account and open a pull request with the result and its source notes.'],
 ];
 ---
 
-<BaseLayout {title} {description}>
+<BaseLayout title="Colophon" {description}>
   <article class="wrap colophon">
     <header class="colophon-head">
       <h1 class="t-display colophon-title">A note on the text</h1>
@@ -47,7 +34,7 @@ const faqs = [
       </p>
     </header>
 
-    <div class="note colophon-body">
+    <div class="note">
       <h2>Why</h2>
       <p>
         The site began with one reader trying, and failing, to get through <em>Meditations</em>,
@@ -95,27 +82,20 @@ const faqs = [
 
       <h2>Questions</h2>
       <div class="faq">
-        {faqs.map((item) => (
+        {faqs.map(([question, answer]) => (
           <details class="faq-item">
-            <summary class="t-text">{item.q}
+            <summary class="t-text">{question}
               <svg class="disclosure" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5 8l5 5 5-5" /></svg>
             </summary>
-            <p>{item.a}</p>
+            <p>{answer}</p>
           </details>
         ))}
       </div>
 
       <h2 id="contact">Write to us</h2>
-      <p>
-        Suggestions, corrections, and questions are welcome. A reply may take a few days.
-      </p>
-      <form
-        id="contact-form"
-        method="POST"
-        class="contact"
-        data-endpoint={form.submissionEndpoint}
-        data-form-id={form.formId}
-      >
+      <p>Suggestions, corrections, and questions are welcome. A reply may take a few days.</p>
+      <form id="contact-form" method="POST" class="contact"
+        data-endpoint={form.submissionEndpoint} data-form-id={form.formId}>
         <label>
           <span class="t-label">Name</span>
           <input type="text" id="name" name="name" required autocomplete="name" />
@@ -128,23 +108,11 @@ const faqs = [
           <span class="t-label">Message</span>
           <textarea id="message" name="message" rows="5" required></textarea>
         </label>
-        <div
-          id="contact-turnstile"
-          class="cf-turnstile contact-wide"
-          data-sitekey={form.turnstileSiteKey}
-          data-action={form.turnstileAction}
-          data-theme="auto"
-        ></div>
-        {/* The handler drops a submission that fills this in. Readers never see it. */}
-        <input
-          type="text"
-          name="classics_contact_website"
-          class="contact-honeypot"
-          tabindex="-1"
-          autocomplete="off"
-          aria-hidden="true"
-        />
-        <div class="contact-wide contact-actions">
+        <div id="contact-turnstile" class="cf-turnstile contact-wide" data-theme="auto"
+          data-sitekey={form.turnstileSiteKey} data-action={form.turnstileAction}></div>
+        <input type="text" name="classics_contact_website" class="contact-honeypot"
+          tabindex="-1" autocomplete="off" aria-hidden="true" />
+        <div class="contact-wide actions">
           <button type="submit" id="submit-btn" class="action action-primary">Send</button>
           <p id="form-feedback" class="t-meta contact-feedback" role="status" hidden></p>
         </div>
@@ -154,28 +122,16 @@ const faqs = [
 </BaseLayout>
 
 <script>
-  import { submitForm } from "../scripts/form-transport";
+  import { submitForm, TURNSTILE_FIELD } from "../scripts/form-transport";
 
-  type Turnstile = { reset: (container?: HTMLElement | string) => void };
+  const form = document.querySelector<HTMLFormElement>('#contact-form');
+  const feedback = document.getElementById('form-feedback');
+  const submit = document.querySelector<HTMLButtonElement>('#submit-btn');
+  const widget = document.getElementById('contact-turnstile');
 
-  function initContactForm() {
-    const form = document.getElementById('contact-form') as HTMLFormElement | null;
-    const feedback = document.getElementById('form-feedback') as HTMLParagraphElement | null;
-    const submit = document.getElementById('submit-btn') as HTMLButtonElement | null;
-    const turnstileBox = document.getElementById('contact-turnstile');
-    if (!form || !feedback || !submit) return;
-
-    const endpoint = form.dataset.endpoint ?? '';
-    const formId = form.dataset.formId ?? '';
-    // The handler reads this as a spam signal: a form filled impossibly fast
-    // was not filled by a reader.
-    let openedAt = Date.now();
-
-    const show = (message: string, state: 'ok' | 'error') => {
-      feedback.textContent = message;
-      feedback.dataset.state = state;
-      feedback.hidden = false;
-    };
+  if (form && feedback && submit) {
+    const { endpoint = '', formId = '' } = form.dataset;
+    let openedAt = Date.now(); // The handler checks fill time for spam.
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -184,40 +140,38 @@ const faqs = [
       feedback.hidden = true;
 
       const values = new FormData(form);
+      const field = (name: string) => String(values.get(name) ?? '');
       const result = await submitForm({
         endpoint,
         payload: {
           formId,
-          name: String(values.get('name') ?? ''),
-          email: String(values.get('email') ?? ''),
-          message: String(values.get('message') ?? ''),
-          classics_contact_website: String(values.get('classics_contact_website') ?? ''),
-          'cf-turnstile-response': String(values.get('cf-turnstile-response') ?? ''),
+          name: field('name'),
+          email: field('email'),
+          message: field('message'),
+          classics_contact_website: field('classics_contact_website'),
+          [TURNSTILE_FIELD]: field(TURNSTILE_FIELD),
           fill_ms: Date.now() - openedAt,
           sourceUrl: window.location.href,
           submittedAt: new Date().toISOString(),
         },
       });
 
-      if (result.outcome === 'success') {
+      const success = result.outcome === 'success';
+      if (success) {
         form.reset();
         openedAt = Date.now();
-        show('Sent. Thank you; we read everything.', 'ok');
-      } else {
-        // Server text is written with textContent, never as HTML.
-        show(result.message, 'error');
       }
+      feedback.textContent = success ? 'Sent. Thank you; we read everything.' : result.message;
+      feedback.dataset.state = success ? 'ok' : 'error';
+      feedback.hidden = false;
 
-      // The Turnstile token is single use, so the widget is reset after every
-      // response: without this a second attempt posts a spent token.
-      const turnstile = (window as unknown as { turnstile?: Turnstile }).turnstile;
-      if (turnstile && turnstileBox) turnstile.reset(turnstileBox);
-
+      // Each token is single-use, including after a failed submission.
+      const { turnstile } = window as Window & { turnstile?: { reset(container: HTMLElement): void } };
+      if (widget) turnstile?.reset(widget);
       submit.textContent = 'Send';
       submit.disabled = false;
     });
   }
-  initContactForm();
 </script>
 
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer is:inline></script>
@@ -227,7 +181,6 @@ const faqs = [
   .colophon-head { max-width: 46rem; margin-bottom: 2.5rem; padding-bottom: 2rem; border-bottom: var(--rule); }
   .colophon-title { font-size: clamp(2.5rem, 5vw, 4rem); margin: 0 0 1rem; }
   .colophon-lede { font-size: 1.25rem; line-height: 1.5; color: var(--ink-9); margin: 0; max-width: 50ch; }
-  .colophon-body { max-width: var(--measure); }
 
   .faq { border-top: var(--rule); }
   .faq-item { border-bottom: var(--rule); }
@@ -240,7 +193,7 @@ const faqs = [
   .faq-item summary::-webkit-details-marker { display: none; }
   .faq-item .disclosure {
     position: absolute; right: 0; top: 1.1rem; width: 1rem; height: 1rem;
-    color: var(--ink-6); transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
+    color: var(--ink-6); transition: transform var(--transition);
   }
   .faq-item[open] .disclosure { transform: rotate(180deg); }
   .faq-item p { margin: 0 0 1.1rem; color: var(--ink-9); font-size: 1rem; }
@@ -261,7 +214,6 @@ const faqs = [
     padding: 0.5rem 0; border-radius: 0; resize: vertical;
   }
   .contact input:focus, .contact textarea:focus { outline: none; border-bottom-color: var(--series-rule); }
-  .contact-actions { display: flex; align-items: center; gap: 1.25rem; flex-wrap: wrap; }
   .contact-feedback { margin: 0; }
   .contact-feedback[data-state='ok'] { color: var(--series-ink); }
   .contact-feedback[data-state='error'] { color: #a33327; }

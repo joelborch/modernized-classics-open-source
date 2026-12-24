@@ -1,32 +1,15 @@
-/**
- * Per-book working directory and resumable state.
- *
- *   pipeline/work/<slug>/
- *     source.epub        copy of the input (gitignored)
- *     state.json         stage progress, batch ids, usage
- *     catalogue.txt      what the selection model saw
- *     selection.json     chosen spine items
- *     chapters.json      extracted chapter text
- *     chunks.json        rewrite slices
- *     rewrites/<id>.md   model output per chunk
- *     qa/<id>.json       QA verdicts per chunk
- *     book.md            assembled book
- *     .lock              lock file when process is running
- */
+// Each pipeline/work/<slug> holds the source, resumable state, stage output and exclusive lock.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { createHash } from 'node:crypto';
+import { hash, randomUUID } from 'node:crypto';
 import type { RunConfig } from './provenance.js';
 import { getWorkRoot, validateSlug } from './config.js';
-
-export { validateSlug } from './config.js';
-
-export type Stage = 'extract' | 'select' | 'rewrite' | 'qa' | 'assemble' | 'publish';
-export const STAGES: Stage[] = ['extract', 'select', 'rewrite', 'qa', 'assemble', 'publish'];
-
 import { addUsage, zeroUsage, type Usage } from './providers/types.js';
-export type { Usage } from './providers/types.js';
+
+export { validateSlug, type Usage };
+export const STAGES = ['extract', 'select', 'rewrite', 'qa', 'assemble', 'publish'] as const;
+export type Stage = typeof STAGES[number];
 
 export interface ChunkStatus {
   rewritten: boolean;
@@ -71,70 +54,52 @@ export class Workspace {
     return path.join(this.dir, ...parts);
   }
 
-  async init(sourceEpub: string, meta: { title: string; author: string }) {
+  async ensureOutputDirs() {
     await fs.mkdir(this.file('rewrites'), { recursive: true });
     await fs.mkdir(this.file('qa'), { recursive: true });
+  }
+
+  async init(sourceEpub: string, { title, author }: { title: string; author: string }) {
+    await this.ensureOutputDirs();
     const sourceSha256 = await sha256File(sourceEpub);
     const existing = await this.load().catch(() => null);
     if (existing) {
       let recorded = existing.sourceSha256;
-      if (!recorded) {
-        const generated = existing.completed.length > 0 || Object.keys(existing.chunks).length > 0;
-        if (generated) {
-          recorded = await sha256File(this.file('source.epub')).catch(() => undefined);
-          if (!recorded) {
-            throw new Error(`Workspace "${this.slug}" has generated output but no verifiable source fingerprint. Resume with --slug only or start a new workspace.`);
-          }
-        } else {
-          recorded = sourceSha256;
+      if (!recorded && (existing.completed.length || Object.keys(existing.chunks).length)) {
+        recorded = await sha256File(this.file('source.epub')).catch(() => undefined);
+        if (!recorded) {
+          throw new Error(`Workspace "${this.slug}" has generated output but no verifiable source fingerprint. Resume with --slug only or start a new workspace.`);
         }
       }
-      if (recorded !== sourceSha256) {
+      if (recorded && recorded !== sourceSha256) {
         throw new Error(`Workspace "${this.slug}" belongs to a different source EPUB. Use its existing source or choose a new slug.`);
       }
       if (!existing.sourceSha256) {
-        existing.sourceSha256 = recorded;
+        existing.sourceSha256 = sourceSha256;
         await this.save(existing);
       }
       return existing;
     }
     const state: BookState = {
-      slug: this.slug,
-      sourceEpub,
-      sourceSha256,
-      title: meta.title,
-      author: meta.author,
-      completed: [],
-      chunks: {},
-      usage: {},
-      updatedAt: new Date().toISOString(),
+      slug: this.slug, sourceEpub, sourceSha256, title, author,
+      completed: [], chunks: {}, usage: {}, updatedAt: new Date().toISOString(),
     };
     await this.save(state);
     return state;
   }
 
-  async load(): Promise<BookState> {
-    return JSON.parse(await fs.readFile(this.file('state.json'), 'utf8'));
-  }
-
-  async save(state: BookState) {
-    await saveState(this, state);
-  }
+  load() { return this.readJson<BookState>('state.json'); }
+  save(state: BookState) { return saveState(this, state); }
 
   async readJson<T>(name: string): Promise<T> {
     return JSON.parse(await fs.readFile(this.file(name), 'utf8'));
   }
 
-  async writeJson(name: string, data: unknown) {
-    await writeJson(this.file(name), data);
-  }
+  writeJson(name: string, data: unknown) { return writeJson(this.file(name), data); }
 
-  async readText(...parts: string[]): Promise<string | null> {
-    try {
-      return await fs.readFile(this.file(...parts), 'utf8');
-    } catch {
-      return null;
-    }
+  async readText(...parts: string[]) {
+    try { return await fs.readFile(this.file(...parts), 'utf8'); }
+    catch { return null; }
   }
 
   async writeText(name: string, text: string) {
@@ -144,15 +109,14 @@ export class Workspace {
 }
 
 async function sha256File(file: string): Promise<string> {
-  return createHash('sha256').update(await fs.readFile(file)).digest('hex');
+  return hash('sha256', await fs.readFile(file));
 }
 
 /** Atomic write to JSON file via temporary file rename in the same directory. */
 export async function writeJson(file: string, data: unknown): Promise<void> {
   const dir = path.dirname(file);
   await fs.mkdir(dir, { recursive: true });
-  const randomSuffix = Math.random().toString(36).slice(2, 8);
-  const tmpFile = path.join(dir, `.${path.basename(file)}.${process.pid}.${Date.now()}.${randomSuffix}.tmp`);
+  const tmpFile = path.join(dir, `.${path.basename(file)}.${randomUUID()}.tmp`);
   await fs.writeFile(tmpFile, JSON.stringify(data, null, 2) + '\n', 'utf8');
   await fs.rename(tmpFile, file);
 }
@@ -166,80 +130,47 @@ export async function saveState(target: string | Workspace, state: BookState): P
   await writeJson(file, state);
 }
 
-function resolveLockDetails(slugOrWs: string | Workspace, workRoot?: string): { slug: string; lockPath: string } {
-  if (typeof slugOrWs === 'string') {
-    const slug = validateSlug(slugOrWs);
-    const root = getWorkRoot(workRoot);
-    return { slug, lockPath: path.join(root, slug, '.lock') };
-  }
-  return { slug: slugOrWs.slug, lockPath: slugOrWs.file('.lock') };
+function workspace(target: string | Workspace, workRoot?: string) {
+  return typeof target === 'string' ? new Workspace(target, workRoot) : target;
 }
 
-function getOperator(): string {
-  try {
-    return process.env.MODERNIZE_OPERATOR || process.env.USER || process.env.USERNAME || os.userInfo().username || 'unknown';
-  } catch {
-    return process.env.MODERNIZE_OPERATOR || process.env.USER || process.env.USERNAME || 'unknown';
-  }
+function getOperator() {
+  const operator = process.env.MODERNIZE_OPERATOR || process.env.USER || process.env.USERNAME;
+  if (operator) return operator;
+  try { return os.userInfo().username || 'unknown'; } catch { return 'unknown'; }
 }
 
-/** Acquire exclusive file lock for the given slug. */
-export async function acquireSlugLock(slugOrWs: string | Workspace, workRoot?: string): Promise<LockInfo> {
-  const { slug, lockPath } = resolveLockDetails(slugOrWs, workRoot);
-  const info: LockInfo = {
-    pid: process.pid,
-    hostname: os.hostname(),
-    operator: getOperator(),
-    timestamp: new Date().toISOString(),
+export async function acquireSlugLock(target: string | Workspace, workRoot?: string): Promise<LockInfo> {
+  const ws = workspace(target, workRoot);
+  const info = {
+    pid: process.pid, hostname: os.hostname(), operator: getOperator(), timestamp: new Date().toISOString(),
   };
-
-  await fs.mkdir(path.dirname(lockPath), { recursive: true });
-
+  await fs.mkdir(ws.dir, { recursive: true });
   try {
-    await fs.writeFile(lockPath, JSON.stringify(info, null, 2) + '\n', { flag: 'wx' });
+    await fs.writeFile(ws.file('.lock'), JSON.stringify(info, null, 2) + '\n', { flag: 'wx' });
     return info;
   } catch (err: any) {
-    if (err?.code === 'EEXIST') {
-      let existing: LockInfo | null = null;
-      try {
-        existing = JSON.parse(await fs.readFile(lockPath, 'utf8'));
-      } catch {}
-      if (existing && existing.pid) {
-        throw new Error(
-          `Slug "${slug}" is locked by PID ${existing.pid} (${existing.operator}@${existing.hostname}) since ${existing.timestamp}. Run "modernize unlock --slug ${slug}" to force unlock if stale.`
-        );
-      }
-      throw new Error(
-        `Slug "${slug}" is locked (.lock file exists). Run "modernize unlock --slug ${slug}" to force unlock if stale.`
-      );
-    }
-    throw err;
+    if (err?.code !== 'EEXIST') throw err;
+    const lock = await getSlugLock(ws);
+    const owner = lock?.pid
+      ? `by PID ${lock.pid} (${lock.operator}@${lock.hostname}) since ${lock.timestamp}`
+      : '(.lock file exists)';
+    throw new Error(`Slug "${ws.slug}" is locked ${owner}. Run "modernize unlock --slug ${ws.slug}" to force unlock if stale.`);
   }
 }
 
-/** Release file lock for the given slug. Returns true if lock was removed, false if none existed. */
-export async function releaseSlugLock(slugOrWs: string | Workspace, workRoot?: string): Promise<boolean> {
-  const { lockPath } = resolveLockDetails(slugOrWs, workRoot);
+export async function releaseSlugLock(target: string | Workspace, workRoot?: string): Promise<boolean> {
   try {
-    await fs.unlink(lockPath);
+    await fs.unlink(workspace(target, workRoot).file('.lock'));
     return true;
   } catch (err: any) {
-    if (err?.code === 'ENOENT') {
-      return false;
-    }
+    if (err?.code === 'ENOENT') return false;
     throw err;
   }
 }
 
-/** Inspect current lock status for a slug. */
-export async function getSlugLock(slugOrWs: string | Workspace, workRoot?: string): Promise<LockInfo | null> {
-  const { lockPath } = resolveLockDetails(slugOrWs, workRoot);
-  try {
-    const raw = await fs.readFile(lockPath, 'utf8');
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
+export async function getSlugLock(target: string | Workspace, workRoot?: string) {
+  return workspace(target, workRoot).readJson<LockInfo>('.lock').catch(() => null);
 }
 
 export function markDone(state: BookState, stage: Stage) {
@@ -272,17 +203,11 @@ export function assertStageReady(state: BookState, stage: Stage): void {
 }
 
 export function addStageUsage(state: BookState, stage: string, u: Usage) {
-  const cur = state.usage[stage] ?? zeroUsage();
-  addUsage(cur, u);
-  state.usage[stage] = cur;
+  addUsage(state.usage[stage] ??= zeroUsage(), u);
 }
 
 export function slugify(s: string): string {
-  const slug = s
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '');
+  const slug = s.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
   return validateSlug(slug);
 }

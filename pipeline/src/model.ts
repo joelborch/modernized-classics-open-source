@@ -8,9 +8,7 @@ export { zeroUsage, addUsage, RefusalError, type Usage, type Effort } from './pr
 
 export const modelAbort = new AbortController();
 export class ModelResponseError extends Error {
-  constructor(message: string, readonly usage: Usage) {
-    super(message);
-  }
+  constructor(message: string, readonly usage: Usage) { super(message); }
 }
 export function usageFromError(error: unknown): Usage | undefined {
   return error instanceof ModelResponseError ? error.usage : undefined;
@@ -19,10 +17,10 @@ export async function loadPrompt(name: string): Promise<string> {
   return (await fs.readFile(path.join(PROMPTS_DIR, `${name}.md`), 'utf8')).trim();
 }
 export async function completeText(opts: Request): Promise<{ text: string; usage: Usage }> {
-  const result = await complete({ ...opts, signal: opts.signal ?? modelAbort.signal });
-  const text = result.text.trim();
-  if (!text) throw new ModelResponseError('Empty response from model', result.usage);
-  return { text, usage: result.usage };
+  const { text: raw, usage } = await complete({ ...opts, signal: opts.signal ?? modelAbort.signal });
+  const text = raw.trim();
+  if (!text) throw new ModelResponseError('Empty response from model', usage);
+  return { text, usage };
 }
 export async function completeStructured<T extends z.ZodType>(opts: Request & { schema: T }): Promise<{ data: z.infer<T>; usage: Usage }> {
   const { $schema: _drop, ...jsonSchema } = toJSONSchema(opts.schema) as Record<string, unknown>;
@@ -44,7 +42,6 @@ export async function pool<T>(items: T[], concurrency: number, fn: (item: T) => 
   const workers = Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, async () => {
     while (i < items.length) await fn(items[i++]);
   });
-  const outcomes = await Promise.allSettled(workers);
-  const failed = outcomes.find((outcome) => outcome.status === 'rejected');
-  if (failed?.status === 'rejected') throw failed.reason;
+  const failed = (await Promise.allSettled(workers)).find(outcome => outcome.status === 'rejected');
+  if (failed) throw failed.reason;
 }

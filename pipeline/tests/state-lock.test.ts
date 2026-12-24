@@ -6,7 +6,6 @@ import os from 'node:os';
 import {
   Workspace,
   writeJson,
-  writeJsonAtomic,
   saveState,
   acquireSlugLock,
   releaseSlugLock,
